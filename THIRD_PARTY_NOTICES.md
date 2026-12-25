@@ -37,7 +37,7 @@ Licence text not included: none.
 | cookie-es | 3.1.1 | web page | MIT |
 | react | 19.3.1 | web page | MIT |
 | react-dom | 19.3.1 | web page | MIT |
-| react-router | 8.5.3 | web page | MIT |
+| react-router | 8.5.5 | web page | MIT |
 | scheduler | 0.28.0 | web page | MIT |
 
 `github.com/mattn/go-isatty` and `github.com/ncruces/go-strftime` are not compiled
@@ -2840,7 +2840,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ~~~~~~
 
-## react-router 8.5.3
+## react-router 8.5.5
 
 Licence: MIT
 
