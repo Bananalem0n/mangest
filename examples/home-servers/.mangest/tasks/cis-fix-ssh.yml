@@ -1,0 +1,12 @@
+name: "CIS fix: SSH server settings"
+summary: Set the SSH server settings of CIS Level 1 beyond the starter pack's two, at the top of /etc/ssh/sshd_config.
+guidance: |-
+  It sets MaxAuthTries 4, LoginGraceTime 60, ClientAliveInterval 15 and ClientAliveCountMax 3, MaxSessions 10, MaxStartups 10:30:60, LogLevel VERBOSE, a banner (/etc/issue.net), and no empty passwords, host-based sign-in, .rhosts, user environment or X11 forwarding. A value already as strict is kept.
+  It keeps every guard of the starter pack's SSH task. It refuses to run when mangest signs in as root, with a password, or without a key in its own authorized_keys file, because a mistake could then lock mangest out. Where mangest signs in through another SSH service, such as a VPN's own, and sshd has no keys, it refuses for that reason.
+  SSH checks the file (sshd -t) before it is saved, and a copy of the old one is kept. The task then reads what SSH uses (sshd -T) and fails if a setting did not take.
+  Ciphers, MACs and key exchange are left alone and listed at the end; "CIS check: sign-in" says which are weak.
+  Keep one session open until you have signed in again.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-ssh.yml
+changes_servers: true
+timeout_seconds: 600

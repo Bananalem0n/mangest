@@ -1,0 +1,38 @@
+# A dry run on Ubuntu's SSH defaults: the loose values would change, INFO
+# and MaxSessions 10 are kept, weak key exchange is only reported.
+# playbook: cis-fix-ssh
+# rc: 0
+# mode: check
+# expect: These settings would change:
+# expect: MaxAuthTries from 6 to 4
+# expect: LoginGraceTime from 120 to 60
+# expect: ClientAliveInterval from 0 to 15
+# expect: MaxStartups from 10:30:100 to 10:30:60
+# expect: X11Forwarding from yes to no
+# expect: Banner from none to /etc/issue.net
+# expect: KexAlgorithms: sntrup761x25519-sha512@openssh.com,curve25519-sha256,diffie-hellman-group14-sha1
+# absent: LogLevel from
+# absent: MaxSessions from
+# absent: ClientAliveCountMax from
+banner_file:
+  stat: {exists: true}
+before:
+  rc: 0
+  stdout_lines:
+    - usepam yes
+    - logingracetime 120
+    - x11forwarding yes
+    - maxauthtries 6
+    - maxsessions 10
+    - clientaliveinterval 0
+    - clientalivecountmax 3
+    - maxstartups 10:30:100
+    - permitemptypasswords no
+    - hostbasedauthentication no
+    - ignorerhosts yes
+    - permituserenvironment no
+    - loglevel INFO
+    - banner none
+    - ciphers chacha20-poly1305@openssh.com,aes128-ctr
+    - macs hmac-sha2-256-etm@openssh.com
+    - kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,diffie-hellman-group14-sha1

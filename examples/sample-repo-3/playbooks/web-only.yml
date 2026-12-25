@@ -1,0 +1,6 @@
+- name: Check the web servers, apart from the canaries
+  hosts: web:!canary
+  gather_facts: false
+  tasks:
+    - name: Ping
+      ansible.builtin.ping:

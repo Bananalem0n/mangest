@@ -1,0 +1,9 @@
+name: Services that failed
+summary: List the services that failed on each server. Changes nothing.
+guidance: |-
+  It lists every systemd unit in the failed state, such as a service that stopped with an error or a timer whose job failed.
+  The run fails when one has, so it can be marked as a standard.
+  Read a failed service's log on the server with journalctl -u and its name.
+playbook: playbooks/failed-services.yml
+changes_servers: false
+timeout_seconds: 300

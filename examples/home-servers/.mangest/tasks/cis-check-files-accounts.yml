@@ -1,0 +1,11 @@
+name: "CIS check: system files and accounts"
+summary: Check the rights on the account files, scan the disks for open and unowned files, and check the accounts and groups, as CIS Level 1 asks. Changes nothing.
+guidance: |-
+  It checks the rights on /etc/passwd, group, shadow, gshadow, shells and opasswd; scans each local disk for files everyone may write, folders everyone may write without the sticky bit, and files whose owner or group no longer exists; and checks for empty passwords, duplicate ids and names, missing groups, the shadow group, and the home folders of the people who can sign in.
+  The run fails when something is not met, so it can be marked as a standard. It ends with one list: met, NOT MET (with an id in brackets), and not checked.
+  The scan stays on each disk (-xdev) and leaves out /srv (the data the server serves), network shares, and container and snap storage. It can take a while on a big disk, and stops listing after 200 findings.
+  It never reads a password itself: for each account it reads only whether the password is empty, locked or set.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-check-files-accounts.yml
+changes_servers: false
+timeout_seconds: 3600

@@ -1,0 +1,9 @@
+# A dry run with a 1.2 GB journal and the default limit of 500 MB.
+# playbook: trim-journal
+# rc: 0
+# mode: check
+# expect: The journal takes 1228.8 MB; a real run trims it to under 500 MB.
+# expect: changed=1
+journal_max_mb: 500
+usage:
+  stdout: "Archived and active journals take up 1.2G in the file system."

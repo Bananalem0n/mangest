@@ -1,0 +1,12 @@
+name: "CIS fix: rights on system files"
+summary: Take away rights that are too open on the account files, SSH settings and keys, cron files and bootloader files.
+guidance: |-
+  It covers /etc/passwd, group, shadow and gshadow (and their - copies), shells, opasswd, the SSH settings and host keys, crontab and the cron folders, cron.allow, cron.deny, at.allow, at.deny, and the bootloader files.
+  It only ever takes rights away, never adds them, so a file that is already stricter stays as it is. Each file ends up owned by root, in the group the benchmark allows (shadow for shadow files on Ubuntu, ssh_keys for host keys on RHEL-family systems).
+  Missing files stay missing: an empty cron.allow would shut everyone but root out of cron.
+  A dry run lists each file that would change and changes nothing.
+  On Ubuntu, every kernel update rewrites /boot/grub/grub.cfg readable by all, so the check differs again after one. Run this task after updates, or mark it as a standard.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-file-rights.yml
+changes_servers: true
+timeout_seconds: 900

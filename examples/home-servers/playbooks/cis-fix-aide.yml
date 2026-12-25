@@ -1,0 +1,121 @@
+- name: Install AIDE and build its first database
+  hosts: all
+  gather_facts: true
+  vars:
+    daily_check: true
+    # Left out of AIDE's database: served data, and container and snap storage, which change all the time.
+    aide_skip: [/srv, /var/lib/containers, /var/lib/docker, /snap]
+    newline: "\n"
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Note the system's AIDE files
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+        aide_db: "{{ '/var/lib/aide/aide.db' if ansible_facts['distribution'] == 'Ubuntu' else '/var/lib/aide/aide.db.gz' }}"
+
+    - name: Install AIDE
+      become: true
+      ansible.builtin.package:
+        name: aide
+        state: present
+      register: aide_package
+
+    # In a dry run AIDE may not be installed yet, so its files do not exist.
+    - name: Note whether AIDE is there to set up
+      ansible.builtin.set_fact:
+        aide_present: "{{ not (ansible_check_mode and aide_package is changed) }}"
+
+    - name: Look for AIDE's database
+      ansible.builtin.stat:
+        path: "{{ aide_db }}"
+      become: true
+      register: database
+
+    - name: Say what a real run would do
+      ansible.builtin.debug:
+        msg: >-
+          {{ 'AIDE has a database already; a real run builds no new one.' if database.stat.exists
+             else "A real run builds AIDE's first database. It reads every system file once, which can take an hour or more." }}
+      changed_when: not database.stat.exists
+      when: ansible_check_mode
+
+    - name: Leave served data and container storage out (Ubuntu)
+      become: true
+      ansible.builtin.copy:
+        # Debian's AIDE reads files in this folder whose names have letters, digits, - and _ only.
+        dest: /etc/aide/aide.conf.d/99_mangest_skip
+        content: |
+          # Written by mangest: folders AIDE leaves out.
+          {{ aide_skip | map('regex_replace', '^', '!') | join(newline) }}
+        owner: root
+        group: root
+        mode: "0644"
+      when: ubuntu | bool and aide_present | bool
+
+    - name: Leave served data and container storage out (RHEL family)
+      become: true
+      ansible.builtin.lineinfile:
+        path: /etc/aide.conf
+        line: "!{{ item }}"
+      loop: "{{ aide_skip }}"
+      when: not ubuntu | bool and aide_present | bool
+
+    # Runs in the background and is checked every minute, so a long first build is not cut off.
+    - name: Build the first database (Ubuntu)
+      become: true
+      ansible.builtin.command:
+        argv: [aideinit, --yes, --force]
+        creates: "{{ aide_db }}"
+      async: 10800
+      poll: 60
+      when: ubuntu | bool and not ansible_check_mode
+
+    - name: Build the first database (RHEL family)
+      become: true
+      ansible.builtin.command:
+        argv: [aide, --init]
+        creates: "{{ aide_db }}"
+      async: 10800
+      poll: 60
+      register: aide_init
+      when: not ubuntu | bool and not ansible_check_mode
+
+    - name: Put the new database in place (RHEL family)
+      become: true
+      ansible.builtin.copy:
+        src: /var/lib/aide/aide.db.new.gz
+        dest: "{{ aide_db }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0600"
+      when: not ubuntu | bool and not ansible_check_mode and aide_init is changed
+
+    - name: Check the files every day (Ubuntu)
+      become: true
+      ansible.builtin.systemd_service:
+        name: dailyaidecheck.timer
+        enabled: true
+        state: started
+      when: ubuntu | bool and daily_check | bool and aide_present | bool
+
+    - name: Check the files every day (RHEL family)
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/cron.d/mangest-aide
+        content: |
+          # Written by mangest: CIS Level 1. AIDE compares the files with its database every day.
+          30 4 * * * root /usr/sbin/aide --check
+        owner: root
+        group: root
+        mode: "0600"
+      when: not ubuntu | bool and daily_check | bool

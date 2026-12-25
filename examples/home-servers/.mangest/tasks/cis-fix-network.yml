@@ -1,0 +1,20 @@
+name: "CIS fix: kernel network settings"
+summary: Set the kernel network values of CIS Level 1 in one file of /etc/sysctl.d, and make the kernel use them now.
+guidance: |-
+  It writes /etc/sysctl.d/60-mangest-cis-network.conf: no ICMP redirects sent or taken, no source-routed packets, odd packets logged, SYN cookies on, router adverts ignored, broadcasts and bogus errors ignored. Then it makes the kernel use that file and checks the values.
+  A dry run lists each value that would change and changes nothing.
+  It never touches reverse-path filtering (rp_filter). VPN tunnels need it loose (2); the benchmark's 1 can break a VPN, and with it the way in to the server.
+  Forwarding is left as it is unless you choose off. The container runtime on desk-1 needs it on, and so does a VPN router.
+  Values the kernel does not have, such as IPv6 ones when IPv6 is off, are skipped.
+  A setting in a file that sorts later in /etc/sysctl.d, or in /etc/sysctl.conf, wins at the next start; the next dry run then says it differs.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-network.yml
+changes_servers: true
+timeout_seconds: 900
+fields:
+  - variable: forwarding
+    label: Forwarding
+    kind: choice
+    choices: [leave, "off"]
+    default: leave
+    help: leave keeps IP forwarding as it is, which a container runtime and a VPN router need. off switches it off for IPv4 and IPv6.

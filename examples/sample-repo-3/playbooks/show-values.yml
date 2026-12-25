@@ -1,0 +1,10 @@
+- name: Write the values each server was given
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write the values into the run's artifacts
+      ansible.builtin.copy:
+        content: "{{ message | default('') }}|{{ lines | default('') }}|{{ level | default('') }}\n"
+        dest: "{{ mangest_artifacts_dir }}/{{ inventory_hostname }}.txt"
+        mode: "0600"
+      delegate_to: localhost

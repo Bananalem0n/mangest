@@ -1,0 +1,18 @@
+- name: A playbook that is not fully dry in a dry run
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write a file only in a real run
+      ansible.builtin.copy:
+        content: "real\n"
+        dest: "{{ mangest_artifacts_dir }}/real.txt"
+        mode: "0600"
+      delegate_to: localhost
+
+    - name: Write a file even in a dry run
+      ansible.builtin.copy:
+        content: "forced\n"
+        dest: "{{ mangest_artifacts_dir }}/forced.txt"
+        mode: "0600"
+      delegate_to: localhost
+      check_mode: false

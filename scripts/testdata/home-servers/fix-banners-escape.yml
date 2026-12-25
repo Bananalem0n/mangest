@@ -1,0 +1,6 @@
+# A warning with a getty escape is refused before anything is written.
+# playbook: cis-fix-banners
+# rc: 2
+# expect: The warning must be one line of 1 to 500 characters, without a backslash
+os_id: ubuntu
+banner_text: "Welcome to \\n"

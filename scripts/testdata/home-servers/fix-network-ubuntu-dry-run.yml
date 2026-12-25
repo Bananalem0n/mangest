@@ -1,0 +1,35 @@
+# A dry run on web-1 as found: forwarding left as it is (the default),
+# rp_filter never touched, IPv6 values present.
+# playbook: cis-fix-network
+# rc: 0
+# mode: check
+# expect: These values would change:
+# expect: net.ipv4.conf.all.accept_redirects from 1 to 0
+# expect: net.ipv4.conf.all.log_martians from 0 to 1
+# expect: net.ipv6.conf.all.accept_ra from 1 to 0
+# expect: changed=1
+# absent: rp_filter
+# absent: ip_forward
+# absent: Not on this system
+forwarding: leave
+before:
+  stdout_lines:
+    - net.ipv4.conf.all.send_redirects = 0
+    - net.ipv4.conf.default.send_redirects = 0
+    - net.ipv4.icmp_ignore_bogus_error_responses = 1
+    - net.ipv4.icmp_echo_ignore_broadcasts = 1
+    - net.ipv4.conf.all.accept_redirects = 1
+    - net.ipv4.conf.default.accept_redirects = 1
+    - net.ipv6.conf.all.accept_redirects = 0
+    - net.ipv6.conf.default.accept_redirects = 0
+    - net.ipv4.conf.all.secure_redirects = 0
+    - net.ipv4.conf.default.secure_redirects = 0
+    - net.ipv4.conf.all.accept_source_route = 0
+    - net.ipv4.conf.default.accept_source_route = 0
+    - net.ipv6.conf.all.accept_source_route = 0
+    - net.ipv6.conf.default.accept_source_route = 0
+    - net.ipv4.conf.all.log_martians = 0
+    - net.ipv4.conf.default.log_martians = 1
+    - net.ipv4.tcp_syncookies = 1
+    - net.ipv6.conf.all.accept_ra = 1
+    - net.ipv6.conf.default.accept_ra = 0

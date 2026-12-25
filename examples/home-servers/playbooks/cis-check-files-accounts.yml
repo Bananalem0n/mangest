@@ -1,0 +1,218 @@
+- name: Check system files and accounts against CIS Level 1
+  hosts: all
+  gather_facts: true
+  vars:
+    account_files:
+      ubuntu:
+        - {path: /etc/passwd, most: "0644", groups: [root]}
+        - {path: /etc/passwd-, most: "0644", groups: [root]}
+        - {path: /etc/group, most: "0644", groups: [root]}
+        - {path: /etc/group-, most: "0644", groups: [root]}
+        - {path: /etc/shadow, most: "0640", groups: [root, shadow]}
+        - {path: /etc/shadow-, most: "0640", groups: [root, shadow]}
+        - {path: /etc/gshadow, most: "0640", groups: [root, shadow]}
+        - {path: /etc/gshadow-, most: "0640", groups: [root, shadow]}
+        - {path: /etc/shells, most: "0644", groups: [root]}
+        - {path: /etc/security/opasswd, most: "0600", groups: [root]}
+        - {path: /etc/security/opasswd.old, most: "0600", groups: [root]}
+      alma:
+        - {path: /etc/passwd, most: "0644", groups: [root]}
+        - {path: /etc/passwd-, most: "0644", groups: [root]}
+        - {path: /etc/group, most: "0644", groups: [root]}
+        - {path: /etc/group-, most: "0644", groups: [root]}
+        - {path: /etc/shadow, most: "0000", groups: [root]}
+        - {path: /etc/shadow-, most: "0000", groups: [root]}
+        - {path: /etc/gshadow, most: "0000", groups: [root]}
+        - {path: /etc/gshadow-, most: "0000", groups: [root]}
+        - {path: /etc/shells, most: "0644", groups: [root]}
+        - {path: /etc/security/opasswd, most: "0600", groups: [root]}
+        - {path: /etc/security/opasswd.old, most: "0600", groups: [root]}
+    too_open:
+      "0000": [rusr, wusr, xusr, rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0600": [xusr, rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0640": [xusr, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0644": [xusr, wgrp, xgrp, woth, xoth, isuid, isgid]
+      "0750": [wgrp, roth, woth, xoth, isuid]
+    # Only these file systems are scanned, each without crossing into another (-xdev).
+    local_fstypes: [ext2, ext3, ext4, xfs, btrfs, f2fs, jfs]
+    # Left out of the scans: served data, container storage and snaps.
+    scan_skip: [/srv, /var/lib/containers, /var/lib/docker, /snap, /proc, /sys, /run]
+    no_login_shells: ['', /usr/sbin/nologin, /sbin/nologin, /bin/false, /usr/bin/false, /bin/sync, /sbin/shutdown, /sbin/halt]
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Note the system and the disks to scan
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+        scan_roots: >-
+          {{ ansible_facts['mounts'] | selectattr('fstype', 'in', local_fstypes) | map(attribute='mount')
+             | reject('match', '/srv(/|$)') | unique | list }}
+
+    # Every step below only reads, so they all run in a dry run too.
+    - name: Read the files and accounts
+      become: true
+      block:
+        - name: Look at the account files
+          ansible.builtin.stat:
+            path: "{{ item.path }}"
+          loop: "{{ account_files['ubuntu' if ubuntu | bool else 'alma'] }}"
+          loop_control:
+            label: "{{ item.path }}"
+          register: account_stats
+
+        - name: Read the accounts
+          ansible.builtin.command:
+            argv: [cat, /etc/passwd]
+          check_mode: false
+          changed_when: false
+          register: passwd
+
+        - name: Read the groups
+          ansible.builtin.command:
+            argv: [cat, /etc/group]
+          check_mode: false
+          changed_when: false
+          register: group_file
+
+        # Prints whether each password is empty, locked or set. Never the password itself.
+        - name: Read which passwords are empty
+          ansible.builtin.command:
+            argv: [awk, -F, ":", '{ print $1 ":" (($2 == "") ? "EMPTY" : (($2 ~ /^[!*]/) ? "LOCKED" : "SET")) }', /etc/shadow]
+          check_mode: false
+          changed_when: false
+          register: shadow
+
+        - name: Look at the home folders of the people who can sign in
+          ansible.builtin.stat:
+            path: "{{ item.split(':')[5] }}"
+          loop: >-
+            {{ passwd.stdout_lines | select('match', '[^:]*:[^:]*:[0-9]+:')
+               | select('regex', '^[^:]*:[^:]*:([1-9][0-9]{3,}):') | reject('match', 'nobody:')
+               | reject('regex', ':(' ~ no_login_shells | reject('equalto', '') | join('|') ~ ')$') | list }}
+          loop_control:
+            label: "{{ item.split(':')[0] }}"
+          register: home_stats
+
+        # Can take long on a big disk. The output stops after 200 findings.
+        - name: Scan the disks for open and unowned files
+          ansible.builtin.shell: >-
+            find {{ scan_roots | map('quote') | join(' ') }} -xdev
+            \( {{ scan_skip | map('quote') | map('regex_replace', '^', '-path ') | join(' -o ') }} \) -prune -o
+            \( -type f -perm -0002 -printf 'world-writable file %p\n' \) -o
+            \( -type d -perm -0002 ! -perm -1000 -printf 'world-writable folder without the sticky bit %p\n' \) -o
+            \( \( -nouser -o -nogroup \) -printf 'unowned %p\n' \)
+            2>/dev/null | head -n 201
+          check_mode: false
+          changed_when: false
+          register: scan
+
+    - name: Weigh the files and accounts
+      tags: [judge]
+      vars:
+        users: "{{ passwd.stdout_lines | map('split', ':') | selectattr('6', 'defined') | list }}"
+        group_rows: "{{ group_file.stdout_lines | map('split', ':') | selectattr('3', 'defined') | list }}"
+        dup: |-
+          {%- set ns = namespace(uids=[], gids=[], users=[], groups=[]) -%}
+          {%- for kind, values in [('uids', users | map(attribute=2) | list), ('gids', group_rows | map(attribute=2) | list),
+                                   ('users', users | map(attribute=0) | list), ('groups', group_rows | map(attribute=0) | list)] -%}
+          {%- for v in values | unique if values | select('equalto', v) | list | length > 1 -%}
+          {%- if kind == 'uids' -%}{%- set ns.uids = ns.uids + [v] -%}
+          {%- elif kind == 'gids' -%}{%- set ns.gids = ns.gids + [v] -%}
+          {%- elif kind == 'users' -%}{%- set ns.users = ns.users + [v] -%}
+          {%- else -%}{%- set ns.groups = ns.groups + [v] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ {'uids': ns.uids, 'gids': ns.gids, 'users': ns.users, 'groups': ns.groups} }}
+        not_shadowed: "{{ users | rejectattr(1, 'equalto', 'x') | map(attribute=0) | list }}"
+        empty_passwords: "{{ shadow.stdout_lines | select('match', '[^:]*:EMPTY$') | map('split', ':') | map('first') | list }}"
+        missing_groups: "{{ users | rejectattr(3, 'in', group_rows | map(attribute=2) | list) | map(attribute=0) | list }}"
+        shadow_row: "{{ group_rows | selectattr(0, 'equalto', 'shadow') | first | default(['shadow', 'x', '', '']) }}"
+        shadow_users: "{{ (shadow_row[3].split(',') | select | list) + (users | selectattr(3, 'equalto', shadow_row[2]) | map(attribute=0) | list if shadow_row[2] else []) }}"
+        found: "{{ scan.stdout_lines | select | list }}"
+        world_files: "{{ found | select('match', 'world-writable file ') | map('regex_replace', '^world-writable file ', '') | list }}"
+        world_dirs: "{{ found | select('match', 'world-writable folder ') | map('regex_replace', '^world-writable folder without the sticky bit ', '') | list }}"
+        unowned: "{{ found | select('match', 'unowned ') | map('regex_replace', '^unowned ', '') | list }}"
+        more: "{{ ' (the scan stopped after 200 findings)' if found | length > 200 else '' }}"
+      ansible.builtin.set_fact:
+        checks: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for r in account_stats.results if r.stat.exists -%}
+          {%- set bad = too_open[r.item.most] | map('extract', r.stat) | select | list | length > 0 or r.stat.pw_name != 'root' or r.stat.gr_name not in r.item.groups -%}
+          {%- set ns.out = ns.out + [{'id': 'account-file-rights', 'state': 'not met' if bad else 'met',
+               'text': r.item.path ~ ' is ' ~ r.item.most ~ ' or tighter, owned by root:' ~ r.item.groups | join('|') ~ ': it is ' ~ r.stat.mode ~ ' ' ~ r.stat.pw_name ~ ':' ~ r.stat.gr_name}] -%}
+          {%- endfor -%}
+          {%- for r in home_stats.results -%}
+          {%- set name = r.item.split(':')[0] -%}
+          {%- if not r.stat.exists -%}
+          {%- set ns.out = ns.out + [{'id': 'home-folders', 'state': 'not met', 'text': name ~ "'s home folder " ~ r.item.split(':')[5] ~ ' exists: it does not'}] -%}
+          {%- else -%}
+          {%- set bad = too_open['0750'] | map('extract', r.stat) | select | list | length > 0 or r.stat.pw_name != name -%}
+          {%- set ns.out = ns.out + [{'id': 'home-folders', 'state': 'not met' if bad else 'met',
+               'text': name ~ "'s home folder is 0750 or tighter and theirs: it is " ~ r.stat.mode ~ ' ' ~ r.stat.pw_name}] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'world-writable-files', 'state': 'not met' if world_files else 'met',
+                'text': 'No file is writable by everyone' ~ ((': ' ~ world_files[:10] | join(', ') ~ (' and ' ~ (world_files | length - 10) ~ ' more' if world_files | length > 10 else '') ~ more) if world_files else '')},
+               {'id': 'world-writable-folders', 'state': 'not met' if world_dirs else 'met',
+                'text': 'Every folder writable by everyone has the sticky bit' ~ ((': ' ~ world_dirs[:10] | join(', ') ~ (' and ' ~ (world_dirs | length - 10) ~ ' more' if world_dirs | length > 10 else '') ~ more) if world_dirs else '')},
+               {'id': 'unowned-files', 'state': 'not met' if unowned else 'met',
+                'text': 'Every file has an owner and a group that exist' ~ ((': ' ~ unowned[:10] | join(', ') ~ (' and ' ~ (unowned | length - 10) ~ ' more' if unowned | length > 10 else '') ~ more) if unowned else '')},
+               {'id': 'shadowed-passwords', 'state': 'not met' if not_shadowed else 'met',
+                'text': 'Every account keeps its password in /etc/shadow' ~ ((': not ' ~ not_shadowed | join(', ')) if not_shadowed else '')},
+               {'id': 'empty-passwords', 'state': 'not met' if empty_passwords else 'met',
+                'text': 'No account has an empty password' ~ ((': ' ~ empty_passwords | join(', ') ~ ' has') if empty_passwords else '')},
+               {'id': 'groups-exist', 'state': 'not met' if missing_groups else 'met',
+                'text': "Every account's group exists" ~ ((': not for ' ~ missing_groups | join(', ')) if missing_groups else '')},
+               {'id': 'duplicate-uids', 'state': 'not met' if dup.uids else 'met', 'text': 'No two accounts share a user id' ~ ((': ' ~ dup.uids | join(', ')) if dup.uids else '')},
+               {'id': 'duplicate-gids', 'state': 'not met' if dup.gids else 'met', 'text': 'No two groups share a group id' ~ ((': ' ~ dup.gids | join(', ')) if dup.gids else '')},
+               {'id': 'duplicate-users', 'state': 'not met' if dup.users else 'met', 'text': 'No two accounts share a name' ~ ((': ' ~ dup.users | join(', ')) if dup.users else '')},
+               {'id': 'duplicate-groups', 'state': 'not met' if dup.groups else 'met', 'text': 'No two groups share a name' ~ ((': ' ~ dup.groups | join(', ')) if dup.groups else '')}] -%}
+          {%- if ubuntu | bool -%}
+          {%- set ns.out = ns.out + [{'id': 'shadow-group', 'state': 'not met' if shadow_users else 'met',
+               'text': 'The shadow group has no members' ~ ((': ' ~ shadow_users | join(', ')) if shadow_users else '')}] -%}
+          {%- endif -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'suid-files', 'state': 'not checked', 'text': "Programs that run with their owner's or group's rights (SUID, SGID): review them by hand"},
+               {'id': 'dot-files', 'state': 'not checked', 'text': 'The rights on the files in each home folder'}] -%}
+          {{ ns.out }}
+
+    - name: Put the findings in one list
+      tags: [judge]
+      vars:
+        accepted: "{{ (cis_accepted | default({})).keys() | list }}"
+      ansible.builtin.set_fact:
+        not_met: "{{ checks | selectattr('state', 'equalto', 'not met') | rejectattr('id', 'in', accepted) | list }}"
+        report: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for c in checks if c.state == 'met' -%}{%- set ns.lines = ns.lines + ['met: ' ~ c.text] -%}{%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id in accepted -%}
+          {%- set ns.lines = ns.lines + ['met, accepted difference on this server: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id not in accepted -%}
+          {%- set ns.lines = ns.lines + ['NOT MET: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not checked' -%}{%- set ns.lines = ns.lines + ['not checked: ' ~ c.text] -%}{%- endfor -%}
+          {{ ns.lines }}
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ report }}"
+
+    - name: Fail when something is not met
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ not_met | length }} of the checks are not met on {{ inventory_hostname }}:
+          {{ not_met | map(attribute='id') | unique | join(', ') }}. The list above says what was found.
+      when: not_met | length > 0

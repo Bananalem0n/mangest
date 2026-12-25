@@ -1,0 +1,18 @@
+name: "CIS fix: unused kernel modules off"
+summary: Keep unused filesystem and network protocol modules from loading, and unload the ones that are loaded.
+guidance: |-
+  It writes /etc/modprobe.d/60-mangest-cis.conf, which stops these modules from loading: cramfs, freevxfs, hfs, hfsplus, jffs2, dccp, tipc, rds, sctp, and usb-storage unless you keep USB drives.
+  squashfs, overlay and udf stay: snap on Ubuntu and podman need the first two, and udf is Level 2.
+  A loaded module is unloaded. One that something uses stays loaded until the next restart, and the run says which.
+  A dry run says which loaded modules would be unloaded and changes nothing.
+  With USB drives off, a USB disk plugged into the server no longer appears. Keep them if you back up to one.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-modules.yml
+changes_servers: true
+timeout_seconds: 600
+fields:
+  - variable: usb_storage
+    label: Switch off USB drives
+    kind: yes_no
+    default: true
+    help: yes stops USB disks and sticks from working on the server, as the benchmark asks. no keeps them.

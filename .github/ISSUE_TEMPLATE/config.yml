@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/Bananalem0n/mangest/security
+    about: Report security problems privately in the Security tab, not in a public issue.

@@ -1,0 +1,65 @@
+{
+    "custom_stats": {},
+    "global_custom_stats": {},
+    "plays": [
+        {
+            "play": {
+                "duration": {
+                    "end": "2026-12-05T19:50:18.324852Z",
+                    "start": "2026-12-05T19:50:18.097714Z"
+                },
+                "id": "02000000-0000-377e-8c6d-000000000003",
+                "name": "Ansible Ad-Hoc",
+                "path": ""
+            },
+            "tasks": [
+                {
+                    "hosts": {
+                        "web-1": {
+                            "action": "ansible.builtin.command",
+                            "ansible_facts": {
+                                "discovered_interpreter_python": "/opt/homebrew/bin/python3.14"
+                            },
+                            "changed": true,
+                            "cmd": [
+                                "id",
+                                "-u"
+                            ],
+                            "delta": "0:00:00.004825",
+                            "end": "2026-12-06 02:50:18.305388",
+                            "msg": "",
+                            "rc": 0,
+                            "start": "2026-12-06 02:50:18.300563",
+                            "stderr": "",
+                            "stderr_lines": [],
+                            "stdout": "501",
+                            "stdout_lines": [
+                                "501"
+                            ]
+                        }
+                    },
+                    "task": {
+                        "duration": {
+                            "end": "2026-12-05T19:50:18.324852Z",
+                            "start": "2026-12-05T19:50:18.103100Z"
+                        },
+                        "id": "02000000-0000-377e-8c6d-000000000005",
+                        "name": "ansible.builtin.command",
+                        "path": ""
+                    }
+                }
+            ]
+        }
+    ],
+    "stats": {
+        "web-1": {
+            "changed": 1,
+            "failures": 0,
+            "ignored": 0,
+            "ok": 1,
+            "rescued": 0,
+            "skipped": 0,
+            "unreachable": 0
+        }
+    }
+}

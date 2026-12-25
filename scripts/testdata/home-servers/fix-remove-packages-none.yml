@@ -1,0 +1,10 @@
+# A dry run on an Ubuntu server with nothing to remove: no change.
+# playbook: remove-old-packages
+# rc: 0
+# mode: check
+# expect: Nothing to remove.
+# expect: changed=0
+ubuntu: true
+running_kernel: 7.0.0-2-aws
+apt_autoremove:
+  stdout_lines: ["Reading package lists...", "0 upgraded, 0 newly installed, 0 to remove and 3 not upgraded."]

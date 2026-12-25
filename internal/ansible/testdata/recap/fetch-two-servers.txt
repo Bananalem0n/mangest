@@ -1,0 +1,21 @@
+
+PLAY [Fetch a file] ************************************************************
+
+TASK [Check that source_path was given] ****************************************
+ok: [web-1] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+ok: [db-primary-eu-west-1-replica-02] => {
+    "changed": false,
+    "msg": "All assertions passed"
+}
+
+TASK [Fetch the file into the run's artifacts folder] **************************
+changed: [db-primary-eu-west-1-replica-02]
+changed: [web-1]
+
+PLAY RECAP *********************************************************************
+db-primary-eu-west-1-replica-02 : ok=2    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+web-1                      : ok=2    changed=1    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+

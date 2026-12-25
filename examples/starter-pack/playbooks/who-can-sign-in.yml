@@ -1,0 +1,60 @@
+- name: Report who can sign in
+  hosts: all
+  gather_facts: true
+  vars:
+    no_login_shells: ['', /usr/sbin/nologin, /sbin/nologin, /bin/false, /usr/bin/false, /bin/sync, /sbin/shutdown, /sbin/halt]
+    admin_groups: [sudo, wheel, admin]
+  tasks:
+    - name: Check that this server runs Debian, Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] in ['Debian', 'RedHat']
+        fail_msg: >-
+          This task is for Debian, Ubuntu and RHEL-family servers.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Read the accounts
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Read the groups
+      ansible.builtin.getent:
+        database: group
+
+    - name: Note the accounts with a login shell
+      ansible.builtin.set_fact:
+        login_accounts: >-
+          {{ ansible_facts['getent_passwd'] | dict2items
+             | rejectattr('value.5', 'in', no_login_shells) | list }}
+
+    # Other accounts' home folders are usually closed to everyone but root.
+    - name: Look for each account's SSH keys
+      become: true
+      ansible.builtin.stat:
+        path: "{{ item.value.4 }}/.ssh/authorized_keys"
+      loop: "{{ login_accounts }}"
+      loop_control:
+        label: "{{ item.key }}"
+      register: key_files
+
+    # Only reads the settings, so it may run in a dry run too.
+    - name: Read the settings SSH uses
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T]
+      check_mode: false
+      changed_when: false
+      register: ssh_settings
+
+    - name: Say who can sign in
+      ansible.builtin.debug:
+        msg:
+          - "Accounts with a login shell: {{ login_accounts | map(attribute='key') | join(', ') }}"
+          - "Accounts with SSH keys: {{ key_files.results | selectattr('stat.exists') | selectattr('stat.size', 'gt', 0) | map(attribute='item.key') | join(', ') or 'none' }}"
+          - "Members of {{ admin_groups | join(', ') }} (may use sudo on most systems): {{ admin_members | join(', ') or 'none' }}"
+          - "SSH settings: {{ ssh_settings.stdout_lines | select('match', '^(passwordauthentication|permitrootlogin|kbdinteractiveauthentication|challengeresponseauthentication|pubkeyauthentication|allowusers|allowgroups|denyusers|denygroups) ') | join('; ') }}"
+      vars:
+        admin_members: >-
+          {{ admin_groups | select('in', ansible_facts['getent_group']) | map('extract', ansible_facts['getent_group'])
+             | map(attribute=2) | map('split', ',') | flatten | select | unique | list }}

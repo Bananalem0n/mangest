@@ -1,0 +1,39 @@
+# web-1 as found: ufw installed and off, nftables installed and not
+# running, a VPN's own rules in the kernel.
+# playbook: cis-check-firewall
+# rc: 2
+# expect: NOT MET: A firewall is on: none is. ufw is off [fw-on]
+# expect: met: Only one firewall tool is in use
+# expect: not checked: Traffic that no rule allows is refused: no firewall is on
+# expect: not checked: Loopback traffic is allowed and 127.0.0.0/8 from elsewhere is dropped: no firewall is on
+# expect: not checked: A rule for each open port
+# expect: of the checks are not met on localhost: fw-on.
+ubuntu: true
+firewall_units:
+  stdout: |-
+    Id=ufw.service
+    ActiveState=inactive
+
+    Id=firewalld.service
+    ActiveState=inactive
+
+    Id=nftables.service
+    ActiveState=inactive
+
+    Id=iptables.service
+    ActiveState=inactive
+ufw_status:
+  rc: 0
+  stdout: "Status: inactive"
+ruleset:
+  rc: 0
+  stdout: |-
+    table ip filter {
+    	chain vpn-input {
+    		iifname "lo" ip saddr 192.0.2.10 counter packets 0 bytes 0 accept
+    	}
+    	chain INPUT {
+    		type filter hook input priority filter; policy accept;
+    		counter packets 1 bytes 2 jump vpn-input
+    	}
+    }

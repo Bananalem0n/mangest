@@ -1,0 +1,349 @@
+- name: Check disks and start-up against CIS Level 1
+  hosts: all
+  gather_facts: true
+  vars:
+    # Kept on: squashfs (snap uses it on Ubuntu), overlay (podman), udf (Level 2).
+    fs_modules: [cramfs, freevxfs, hfs, hfsplus, jffs2, usb-storage]
+    # /tmp must be a mount of its own; the others are checked only when they are one.
+    mount_options:
+      /tmp: [nodev, nosuid, noexec]
+      /dev/shm: [nodev, nosuid, noexec]
+      /home: [nodev, nosuid]
+      /var: [nodev, nosuid]
+      /var/tmp: [nodev, nosuid, noexec]
+      /var/log: [nodev, nosuid, noexec]
+      /var/log/audit: [nodev, nosuid, noexec]
+    boot_files:
+      ubuntu: [/boot/grub/grub.cfg]
+      alma: [/boot/grub2/grub.cfg, /boot/grub2/grubenv, /boot/grub2/user.cfg]
+    banner_files: [/etc/motd, /etc/issue, /etc/issue.net]
+    # A banner may not hold getty's escapes (\m, \r, \s, \v), which print the system's details.
+    backslash: '\'
+    # The rights a file may not have, by the most it may have.
+    too_open:
+      "0600": [xusr, rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0644": [xusr, wgrp, xgrp, woth, xoth, isuid, isgid]
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+
+    - name: Note the system, its mounts and its packages
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+        os_id: "{{ ansible_facts['distribution'] | lower }}"
+        mounts: "{{ ansible_facts['mounts'] }}"
+        installed: "{{ ansible_facts['packages'] | list }}"
+
+    # Every step below only reads, so they all run in a dry run too.
+    - name: Read the settings
+      become: true
+      block:
+        - name: Read the module settings
+          ansible.builtin.shell: modprobe --showconfig | grep -E '^(install|blacklist) ' || true
+          check_mode: false
+          changed_when: false
+          register: modprobe_config
+
+        - name: Read the loaded modules
+          ansible.builtin.command:
+            argv: [cat, /proc/modules]
+          check_mode: false
+          changed_when: false
+          register: proc_modules
+
+        - name: Look for the filesystem modules on disk
+          ansible.builtin.find:
+            paths: "/lib/modules/{{ ansible_facts['kernel'] }}"
+            patterns: "{{ fs_modules | map('regex_replace', '$', '.ko*') | list }}"
+            recurse: true
+          register: module_files
+
+        - name: Read how the kernel was started
+          ansible.builtin.command:
+            argv: [cat, /proc/cmdline]
+          check_mode: false
+          changed_when: false
+          register: cmdline
+
+        - name: Read the package signing settings (Ubuntu)
+          ansible.builtin.shell: >-
+            grep -rhsiE 'trusted=yes|trusted: *yes|allow-insecure|allowinsecurerepositories|allowunauthenticated|allowdowngradetoinsecurerepositories'
+            /etc/apt/sources.list /etc/apt/sources.list.d /etc/apt/apt.conf.d || true
+          check_mode: false
+          changed_when: false
+          register: apt_trust
+          when: ubuntu | bool
+
+        - name: Read the package signing settings (RHEL family)
+          ansible.builtin.shell: grep -HsE '^\s*gpgcheck\s*=' /etc/dnf/dnf.conf /etc/yum.repos.d/*.repo || true
+          check_mode: false
+          changed_when: false
+          register: dnf_trust
+          when: not ubuntu | bool
+
+        - name: Read whether AppArmor is on
+          ansible.builtin.command:
+            argv: [aa-status]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: aa_status
+          when: ubuntu | bool
+
+        - name: Read whether SELinux is on
+          ansible.builtin.command:
+            argv: [sestatus]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: selinux_status
+          when: not ubuntu | bool
+
+        - name: Read the system-wide crypto policy
+          ansible.builtin.command:
+            argv: [update-crypto-policies, --show]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: crypto_policy
+          when: not ubuntu | bool
+
+        - name: Look at the bootloader files
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop: "{{ boot_files['ubuntu' if ubuntu | bool else 'alma'] }}"
+          register: boot_stats
+
+        - name: Read the process hardening values
+          ansible.builtin.command:
+            argv: [sysctl, -e, kernel.randomize_va_space, kernel.yama.ptrace_scope, fs.suid_dumpable]
+          check_mode: false
+          changed_when: false
+          register: process_values
+
+        - name: Read the core dump limits
+          ansible.builtin.shell: grep -hsE '^\s*\*\s+hard\s+core\s' /etc/security/limits.conf /etc/security/limits.d/*.conf || true
+          check_mode: false
+          changed_when: false
+          register: core_limits
+
+        - name: Look for systemd's core dump handler
+          ansible.builtin.stat:
+            path: /usr/lib/systemd/systemd-coredump
+          register: coredump_program
+
+        - name: Read the core dump handler's settings
+          ansible.builtin.command:
+            argv: [systemd-analyze, cat-config, systemd/coredump.conf]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: coredump_conf
+
+        - name: Read whether the crash reporter runs (Ubuntu)
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=ActiveState, --property=UnitFileState, apport.service]
+          check_mode: false
+          changed_when: false
+          register: apport_state
+          when: ubuntu | bool
+
+        - name: Read the sign-in banners
+          ansible.builtin.command:
+            argv: [cat, "{{ item }}"]
+          loop: "{{ banner_files }}"
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: banner_texts
+
+        - name: Look at the sign-in banner files
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop: "{{ banner_files }}"
+          register: banner_stats
+
+    - name: Weigh the filesystem modules
+      tags: [judge]
+      ansible.builtin.set_fact:
+        module_checks: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for m in fs_modules -%}
+          {%- set u = m | replace('-', '_') -%}
+          {%- set names = '(' ~ m ~ '|' ~ u ~ ')' -%}
+          {%- set on_disk = module_files.files | map(attribute='path') | map('basename') | select('match', names ~ '\.ko') | list | length > 0 -%}
+          {%- set blocked = modprobe_config.stdout_lines | select('match', '^install ' ~ names ~ ' /(usr/)?bin/(false|true)\s*$') | list | length > 0 -%}
+          {%- set listed = modprobe_config.stdout_lines | select('match', '^blacklist ' ~ names ~ '\s*$') | list | length > 0 -%}
+          {%- set loaded = proc_modules.stdout_lines | map('split', ' ') | map('first') | select('equalto', u) | list | length > 0 -%}
+          {%- if loaded -%}
+          {%- set state, seen = 'not met', 'loaded now' -%}
+          {%- elif not on_disk -%}
+          {%- set state, seen = 'met', 'not on this system' -%}
+          {%- elif blocked and listed -%}
+          {%- set state, seen = 'met', 'switched off' -%}
+          {%- else -%}
+          {%- set state, seen = 'not met', 'can be loaded' -%}
+          {%- endif -%}
+          {%- set ns.out = ns.out + [{'id': 'module-' ~ m, 'state': state, 'text': 'The ' ~ m ~ ' module is off: ' ~ seen}] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+
+    - name: Weigh the mounts
+      tags: [judge]
+      ansible.builtin.set_fact:
+        mount_checks: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for path, wanted in mount_options.items() -%}
+          {%- set found = mounts | selectattr('mount', 'equalto', path) | list -%}
+          {%- if found -%}
+          {%- set have = found[-1].options.split(',') -%}
+          {%- set missing = wanted | reject('in', have) | list -%}
+          {%- set ns.out = ns.out + [{'id': 'mount' ~ path | replace('/', '-'), 'state': 'not met' if missing else 'met',
+               'text': path ~ ' is mounted with ' ~ wanted | join(', ') ~ ((': ' ~ missing | join(', ') ~ ' missing') if missing else '')}] -%}
+          {%- elif path == '/tmp' -%}
+          {%- set ns.out = ns.out + [{'id': 'mount-tmp', 'state': 'not met', 'text': '/tmp is a mount of its own: it is part of /'}] -%}
+          {%- else -%}
+          {%- set ns.out = ns.out + [{'id': 'mount' ~ path | replace('/', '-'), 'state': 'not checked', 'text': path ~ ' options: not a mount of its own (a separate mount is Level 2)'}] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+
+    - name: Weigh the bootloader files and the banners
+      tags: [judge]
+      ansible.builtin.set_fact:
+        file_checks: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for r in boot_stats.results | selectattr('stat.exists') -%}
+          {%- set bad = too_open['0600'] | map('extract', r.stat) | select | list | length > 0 or r.stat.pw_name != 'root' or r.stat.gr_name != 'root' -%}
+          {%- set ns.out = ns.out + [{'id': 'boot-rights', 'state': 'not met' if bad else 'met',
+               'text': r.item ~ ' is 0600 or tighter, owned by root:root: it is ' ~ r.stat.mode ~ ' ' ~ r.stat.pw_name ~ ':' ~ r.stat.gr_name}] -%}
+          {%- endfor -%}
+          {%- for r in banner_texts.results -%}
+          {%- set id = 'banner-' ~ r.item | basename | replace('.', '-') -%}
+          {%- set tells = [backslash ~ 'm', backslash ~ 'r', backslash ~ 's', backslash ~ 'v'] | select('in', r.stdout) | list | length > 0 or r.stdout is search(os_id, ignorecase=true) -%}
+          {%- if r.rc != 0 and r.item == '/etc/motd' -%}
+          {%- set ns.out = ns.out + [{'id': id, 'state': 'met', 'text': '/etc/motd tells nothing about the system: there is none'}] -%}
+          {%- elif r.rc != 0 or r.stdout | trim == '' -%}
+          {%- set ns.out = ns.out + [{'id': id, 'state': 'not met', 'text': r.item ~ ' holds a warning: it is missing or empty'}] -%}
+          {%- else -%}
+          {%- set ns.out = ns.out + [{'id': id, 'state': 'not met' if tells else 'met',
+               'text': r.item ~ ' tells nothing about the system' ~ (': it names the system or its version' if tells else '')}] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- for r in banner_stats.results | selectattr('stat.exists') -%}
+          {%- set bad = too_open['0644'] | map('extract', r.stat) | select | list | length > 0 or r.stat.pw_name != 'root' or r.stat.gr_name != 'root' -%}
+          {%- set ns.out = ns.out + [{'id': 'banner-rights', 'state': 'not met' if bad else 'met',
+               'text': r.item ~ ' is 0644 or tighter, owned by root:root: it is ' ~ r.stat.mode ~ ' ' ~ r.stat.pw_name ~ ':' ~ r.stat.gr_name}] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+
+    - name: Weigh the rest
+      tags: [judge]
+      vars:
+        k: "{{ dict(process_values.stdout_lines | select('search', ' = ') | map('split', ' = ', 1)) }}"
+        hard_core: "{{ core_limits.stdout_lines | map('regex_replace', '^\\s*\\*\\s+hard\\s+core\\s+(\\S+).*$', '\\g<1>') | list | last | default('not set') }}"
+        coredump_lines: "{{ coredump_conf.stdout_lines | default([]) | reject('match', '^\\s*[#;]') | list }}"
+        coredump_storage: "{{ coredump_lines | select('match', '^\\s*Storage\\s*=') | map('regex_replace', '^\\s*Storage\\s*=\\s*', '') | list | last | default('external') }}"
+        coredump_size: "{{ coredump_lines | select('match', '^\\s*ProcessSizeMax\\s*=') | map('regex_replace', '^\\s*ProcessSizeMax\\s*=\\s*', '') | list | last | default('2G') }}"
+        weak_trust: "{{ apt_trust.stdout_lines | default([]) | reject('match', '^\\s*(#|//)') | reject('search', '(?i)\"?(false|no)\"?\\s*;?\\s*$') | list }}"
+        gpg_main: "{{ dnf_trust.stdout_lines | default([]) | select('match', '^/etc/dnf/dnf.conf:') | map('regex_replace', '^.*=\\s*', '') | map('lower') | list | last | default('not set') }}"
+        gpg_off: "{{ dnf_trust.stdout_lines | default([]) | reject('match', '^/etc/dnf/dnf.conf:') | select('search', '(?i)=\\s*(0|false|no)\\s*$') | map('split', ':') | map('first') | unique | list }}"
+        aa_profiles: "{{ aa_status.stdout | default('') | regex_search('(?P<n>\\d+) profiles are loaded', '\\g<n>') | default(['0'], true) | first }}"
+        aa_unconfined: "{{ aa_status.stdout | default('') | regex_search('(?P<n>\\d+) processes are unconfined but have a profile defined', '\\g<n>') | default(['0'], true) | first }}"
+        se: "{{ dict(selinux_status.stdout_lines | default([]) | select('search', ':') | map('split', ':', 1) | map('map', 'trim')) }}"
+        apport: "{{ apport_state.stdout_lines | default([]) }}"
+      ansible.builtin.set_fact:
+        other_checks: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- if ubuntu | bool -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'apt-signed', 'state': 'not met' if weak_trust else 'met',
+                'text': 'Package sources are checked for signatures' ~ ((': these settings switch that off: ' ~ weak_trust | join(' | ')) if weak_trust else '')},
+               {'id': 'apparmor', 'state': 'met' if aa_status.rc == 0 and cmdline.stdout is not search('apparmor=0') else 'not met',
+                'text': 'AppArmor is on' ~ ('' if aa_status.rc == 0 else ': aa-status says it is not') ~ (', but switched off at start-up (apparmor=0)' if cmdline.stdout is search('apparmor=0') else '')},
+               {'id': 'apparmor-profiles', 'state': 'met' if aa_profiles | int > 0 and aa_unconfined | int == 0 else 'not met',
+                'text': 'AppArmor profiles are in use: ' ~ aa_profiles ~ ' loaded, ' ~ aa_unconfined ~ ' programs run outside the profile they have'},
+               {'id': 'apport', 'state': 'met' if 'apport' not in installed or ('ActiveState=active' not in apport and 'UnitFileState=enabled' not in apport) else 'not met',
+                'text': 'The crash reporter (apport) is off' ~ ('' if 'apport' not in installed else ': ' ~ apport | join(', '))}] -%}
+          {%- else -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'dnf-signed', 'state': 'met' if gpg_main in ['1', 'true', 'yes', 'on'] and not gpg_off else 'not met',
+                'text': 'Packages are checked for signatures: gpgcheck in dnf.conf is ' ~ gpg_main ~ ((', and off in ' ~ gpg_off | join(', ')) if gpg_off else '')},
+               {'id': 'selinux', 'state': 'met' if se['SELinux status'] | default('') == 'enabled' and se['Current mode'] | default('') in ['enforcing', 'permissive'] and cmdline.stdout is not search('(selinux|enforcing)=0') else 'not met',
+                'text': 'SELinux is on: it is ' ~ se['Current mode'] | default(se['SELinux status'] | default('not installed')) ~ (', and switched off at start-up' if cmdline.stdout is search('(selinux|enforcing)=0') else '') ~ (' (enforcing is Level 2)' if se['Current mode'] | default('') == 'permissive' else '')},
+               {'id': 'selinux-policy', 'state': 'met' if se['Loaded policy name'] | default('') in ['targeted', 'mls'] else 'not met',
+                'text': 'SELinux uses the targeted policy: it uses ' ~ se['Loaded policy name'] | default('none')},
+               {'id': 'selinux-extras', 'state': 'not met' if 'setroubleshoot' in installed or 'mcstrans' in installed else 'met',
+                'text': 'setroubleshoot and mcstrans are not installed' ~ ((': ' ~ ['setroubleshoot', 'mcstrans'] | select('in', installed) | join(', ') ~ ' is') if 'setroubleshoot' in installed or 'mcstrans' in installed else '')},
+               {'id': 'crypto-policy', 'state': 'not met' if crypto_policy.stdout | default('') is match('LEGACY') else ('met' if crypto_policy.rc | default(1) == 0 else 'not checked'),
+                'text': 'The system-wide crypto policy is not LEGACY: it is ' ~ (crypto_policy.stdout | default('') or 'unknown')}] -%}
+          {%- endif -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'aslr', 'state': 'met' if k['kernel.randomize_va_space'] | default('') == '2' else 'not met',
+                'text': 'Address layout randomization is full: kernel.randomize_va_space is ' ~ k['kernel.randomize_va_space'] | default('not set')},
+               {'id': 'ptrace', 'state': 'met' if k['kernel.yama.ptrace_scope'] | default('') in ['1', '2', '3'] else 'not met',
+                'text': 'Programs cannot trace programs they did not start: kernel.yama.ptrace_scope is ' ~ k['kernel.yama.ptrace_scope'] | default('not set')},
+               {'id': 'core-setuid', 'state': 'met' if k['fs.suid_dumpable'] | default('') == '0' else 'not met',
+                'text': 'Programs that change user leave no core dump: fs.suid_dumpable is ' ~ k['fs.suid_dumpable'] | default('not set')},
+               {'id': 'core-limit', 'state': 'met' if hard_core == '0' else 'not met',
+                'text': 'Core dumps are limited to 0 for everyone (* hard core 0): it is ' ~ hard_core},
+               {'id': 'prelink', 'state': 'not met' if 'prelink' in installed else 'met',
+                'text': 'prelink is not installed'}] -%}
+          {%- if coredump_program.stat.exists -%}
+          {%- set ns.out = ns.out + [{'id': 'core-systemd', 'state': 'met' if coredump_storage == 'none' and coredump_size == '0' else 'not met',
+               'text': 'systemd keeps no core dumps: Storage is ' ~ coredump_storage ~ ', ProcessSizeMax is ' ~ coredump_size}] -%}
+          {%- endif -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'boot-password', 'state': 'not checked', 'text': 'A bootloader password: left out on purpose, see the README'},
+               {'id': 'apt-keys', 'state': 'not checked', 'text': 'Which signing keys and package sources are trusted: check them by hand'},
+               {'id': 'updates', 'state': 'not checked', 'text': 'Updates installed: see the task "Updates waiting"'}] -%}
+          {%- if 'gdm' in installed or 'gdm3' in installed -%}
+          {%- set ns.out = ns.out + [{'id': 'gdm', 'state': 'not checked', 'text': 'The GNOME sign-in screen settings: no task covers them'}] -%}
+          {%- endif -%}
+          {{ ns.out }}
+
+    - name: Put the findings in one list
+      tags: [judge]
+      vars:
+        checks: "{{ module_checks + mount_checks + file_checks + other_checks }}"
+        accepted: "{{ (cis_accepted | default({})).keys() | list }}"
+      ansible.builtin.set_fact:
+        not_met: "{{ checks | selectattr('state', 'equalto', 'not met') | rejectattr('id', 'in', accepted) | list }}"
+        report: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for c in checks if c.state == 'met' -%}{%- set ns.lines = ns.lines + ['met: ' ~ c.text] -%}{%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id in accepted -%}
+          {%- set ns.lines = ns.lines + ['met, accepted difference on this server: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id not in accepted -%}
+          {%- set ns.lines = ns.lines + ['NOT MET: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not checked' -%}{%- set ns.lines = ns.lines + ['not checked: ' ~ c.text] -%}{%- endfor -%}
+          {{ ns.lines }}
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ report }}"
+
+    - name: Fail when something is not met
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ not_met | length }} of the checks are not met on {{ inventory_hostname }}:
+          {{ not_met | map(attribute='id') | unique | join(', ') }}. The list above says what was found.
+      when: not_met | length > 0

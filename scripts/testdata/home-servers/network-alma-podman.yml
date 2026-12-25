@@ -1,0 +1,49 @@
+# desk-1-like: forwarding on for podman and accepted in the
+# inventory, IPv6 off, a wireless card that is down, everything else met.
+# playbook: cis-check-network
+# rc: 2
+# expect: met, accepted difference on this server: net.ipv4.ip_forward is 0: it is 1 [ip-forward]
+# expect: met: net.ipv6.conf.all.forwarding is 0: IPv6 is off
+# expect: met: net.ipv4.conf.all.rp_filter is 1
+# expect: met: The sctp protocol module is off: switched off
+# expect: NOT MET: The tipc protocol module is off: loaded now [module-tipc]
+# expect: NOT MET: There is no wireless network interface: wlp3s0 down (name and state). Keep it if the server uses it to reach the network [wireless]
+# expect: NOT MET: Bluetooth is not installed: bluez is, and running [bluetooth]
+# expect: not checked: Whether IPv6 should be on: decide by hand (it is off)
+# expect: of the checks are not met on localhost: module-tipc, wireless, bluetooth.
+# absent: NOT MET: net.
+installed: [bluez, podman]
+cis_accepted:
+  ip-forward: podman
+net_values:
+  stdout_lines:
+    - net.ipv4.ip_forward = 1
+    - net.ipv4.conf.all.send_redirects = 0
+    - net.ipv4.conf.default.send_redirects = 0
+    - net.ipv4.icmp_ignore_bogus_error_responses = 1
+    - net.ipv4.icmp_echo_ignore_broadcasts = 1
+    - net.ipv4.conf.all.accept_redirects = 0
+    - net.ipv4.conf.default.accept_redirects = 0
+    - net.ipv4.conf.all.secure_redirects = 0
+    - net.ipv4.conf.default.secure_redirects = 0
+    - net.ipv4.conf.all.rp_filter = 1
+    - net.ipv4.conf.default.rp_filter = 1
+    - net.ipv4.conf.all.accept_source_route = 0
+    - net.ipv4.conf.default.accept_source_route = 0
+    - net.ipv4.conf.all.log_martians = 1
+    - net.ipv4.conf.default.log_martians = 1
+    - net.ipv4.tcp_syncookies = 1
+modprobe_config:
+  stdout_lines:
+    - install sctp /bin/false
+    - blacklist sctp
+proc_modules:
+  stdout_lines: ["tipc 245760 0 - Live 0x0000000000000000"]
+module_files:
+  files:
+    - {path: /lib/modules/6.12.0-55.el10.x86_64/kernel/net/sctp/sctp.ko.xz}
+    - {path: /lib/modules/6.12.0-55.el10.x86_64/kernel/net/tipc/tipc.ko.xz}
+wireless:
+  stdout_lines: [wlp3s0 down]
+bluetooth_state:
+  stdout_lines: [ActiveState=active, UnitFileState=enabled]

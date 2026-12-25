@@ -1,0 +1,15 @@
+# A dry run on an Ubuntu server: rsyslog runs without $FileCreateMode,
+# three log files are too open; wtmp keeps its group write.
+# playbook: cis-fix-logs
+# rc: 0
+# mode: check
+# expect: These log files would lose rights:
+# expect: /var/log/dpkg.log takes away a-x,g-w,o-rwx
+# expect: /var/log/wtmp takes away a-x,o-w
+# expect: /var/log/btmp.1 takes away a-x,o-rwx
+rsyslog_state:
+  stdout_lines: [ActiveState=active]
+rsyslog_mode:
+  stdout_lines: []
+open_logs:
+  stdout_lines: [/var/log/dpkg.log, /var/log/wtmp, /var/log/btmp.1]

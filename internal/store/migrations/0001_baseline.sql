@@ -1,0 +1,3 @@
+-- The schema mangest starts from. Records arrive with later files, one
+-- numbered file per change. A file is applied once and never edited after
+-- it has been committed: change the schema with a new file instead.

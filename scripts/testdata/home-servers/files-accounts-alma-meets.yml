@@ -1,0 +1,31 @@
+# A RHEL-family server with /etc/shadow at 0000, as its benchmark wants,
+# a closed home folder and a clean scan.
+# playbook: cis-check-files-accounts
+# rc: 0
+# expect: met: /etc/shadow is 0000 or tighter, owned by root:root: it is 0000 root:root
+# expect: met: owner's home folder is 0750 or tighter and theirs: it is 0700 owner
+# expect: met: No file is writable by everyone
+# expect: met: Every file has an owner and a group that exist
+# expect: met: No two groups share a group id
+# absent: NOT MET
+# absent: shadow group
+_f: &f {exists: true, rusr: false, wusr: false, xusr: false, rgrp: false, wgrp: false, xgrp: false, roth: false, woth: false, xoth: false, isuid: false, isgid: false, pw_name: root, gr_name: root}
+ubuntu: false
+account_stats:
+  results:
+    - {item: {path: /etc/passwd, most: "0644", groups: [root]}, stat: {<<: *f, mode: "0644", rusr: true, wusr: true, rgrp: true, roth: true}}
+    - {item: {path: /etc/shadow, most: "0000", groups: [root]}, stat: {<<: *f, mode: "0000"}}
+passwd:
+  stdout_lines:
+    - root:x:0:0:root:/root:/bin/bash
+    - owner:x:1000:1000::/home/owner:/bin/bash
+group_file:
+  stdout_lines: ["root:x:0:", "wheel:x:10:owner", "owner:x:1000:"]
+shadow:
+  stdout_lines: ["root:SET", "owner:SET"]
+home_stats:
+  results:
+    - item: owner:x:1000:1000::/home/owner:/bin/bash
+      stat: {<<: *f, mode: "0700", rusr: true, wusr: true, xusr: true, pw_name: owner}
+scan:
+  stdout_lines: []

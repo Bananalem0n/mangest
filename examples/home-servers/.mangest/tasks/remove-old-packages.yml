@@ -1,0 +1,16 @@
+name: Remove old kernels and unneeded packages
+summary: Remove the packages nothing needs any more and the old kernels, keeping the one that runs.
+guidance: |-
+  On Ubuntu it runs apt's autoremove, which also removes the kernels apt no longer keeps. On RHEL-family systems it removes the kernels beyond the newest to keep, then what dnf no longer needs.
+  The kernel the server runs is never removed, even when it is not one of the newest.
+  Run it as a dry run first and read the list: a package that was installed only as a helper of another, and that you now use on its own, would go too. Mark such a package as installed by hand first (apt-mark manual, or dnf mark install).
+  Needs a server user that may use sudo.
+playbook: playbooks/remove-old-packages.yml
+changes_servers: true
+timeout_seconds: 3600
+fields:
+  - variable: keep_kernels
+    label: Kernels to keep
+    kind: number
+    default: 2
+    help: RHEL-family systems only. A whole number from 2 to 5, the newest kernels to keep besides the one that runs. On Ubuntu, apt decides.

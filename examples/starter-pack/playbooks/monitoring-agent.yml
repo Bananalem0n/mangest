@@ -1,0 +1,111 @@
+- name: Monitoring agent installed and running
+  hosts: all
+  gather_facts: true
+  vars:
+    listen_address: 127.0.0.1:9100
+    agent:
+      Debian:
+        package: prometheus-node-exporter
+        service: prometheus-node-exporter
+        program: /usr/bin/prometheus-node-exporter
+      RedHat:
+        package: golang-github-prometheus-node-exporter
+        service: node_exporter
+        program: /usr/bin/node_exporter
+  tasks:
+    - name: Check that this server runs Debian, Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['os_family'] == 'Debian' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Debian, Ubuntu and RHEL-family servers (8 or later).
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    # The address is written into a systemd unit, so nothing but an address and a port gets through.
+    - name: Check the listen address
+      ansible.builtin.assert:
+        that:
+          - listen_address is match('^(\[[0-9A-Fa-f:]+\]|[0-9.]+|localhost):[0-9]{1,5}\Z')
+        fail_msg: "The listen address must be an address and a port, such as 127.0.0.1:9100, not {{ listen_address }}."
+        quiet: true
+
+    - name: Note the agent's names on this system
+      ansible.builtin.set_fact:
+        agent_package: "{{ agent[ansible_facts['os_family']].package }}"
+        agent_service: "{{ agent[ansible_facts['os_family']].service }}"
+        agent_program: "{{ agent[ansible_facts['os_family']].program }}"
+        listen_host: "{{ listen_address.rsplit(':', 1)[0] | regex_replace('^\\[|\\]$', '') }}"
+        listen_port: "{{ listen_address.rsplit(':', 1)[1] | int }}"
+
+    - name: Install the agent from the system's own packages
+      become: true
+      ansible.builtin.package:
+        name: "{{ agent_package }}"
+        state: present
+      register: agent_installed
+
+    # In a dry run the agent may not be installed yet, so its program and service do not exist.
+    - name: Note whether the agent is there to look at
+      ansible.builtin.set_fact:
+        agent_present: "{{ not (ansible_check_mode and agent_installed is changed) }}"
+
+    - name: Find the agent's program
+      ansible.builtin.stat:
+        path: "{{ agent_program }}"
+      register: program
+      when: agent_present | bool
+
+    - name: Check that the package put the program where this task expects it
+      ansible.builtin.assert:
+        that:
+          - program.stat.exists
+        fail_msg: "The agent's program is not at {{ agent_program }} on {{ inventory_hostname }}. This task does not know this package's layout."
+        quiet: true
+      when: agent_present | bool
+
+    - name: Make the folder for the agent's start settings
+      become: true
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ agent_service }}.service.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Start the agent on the listen address
+      become: true
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ agent_service }}.service.d/50-mangest-listen.conf"
+        content: |
+          [Service]
+          ExecStart=
+          ExecStart={{ agent_program }} --web.listen-address={{ listen_address }}
+        owner: root
+        group: root
+        mode: "0644"
+      register: start_settings
+
+    - name: Keep the agent running and started at boot
+      become: true
+      ansible.builtin.systemd_service:
+        name: "{{ agent_service }}"
+        daemon_reload: true
+        enabled: true
+        state: started
+      when: agent_present | bool
+
+    - name: Restart the agent so it uses the listen address
+      become: true
+      ansible.builtin.systemd_service:
+        name: "{{ agent_service }}"
+        state: restarted
+      when: agent_present | bool and start_settings is changed
+
+    - name: Check that the agent answers
+      ansible.builtin.wait_for:
+        host: "{{ '127.0.0.1' if listen_host in ['0.0.0.0', '::', 'localhost'] else listen_host }}"
+        port: "{{ listen_port | int }}"
+        timeout: 30
+      when: agent_present | bool and not ansible_check_mode

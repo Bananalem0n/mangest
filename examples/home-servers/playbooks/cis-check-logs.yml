@@ -1,0 +1,189 @@
+- name: Check logs and file checks against CIS Level 1
+  hosts: all
+  gather_facts: true
+  vars:
+    aide_databases: [/var/lib/aide/aide.db, /var/lib/aide/aide.db.gz]
+    # Most log files may be read by others only for these, which keep sign-in records.
+    readable_logs: [lastlog, wtmp]
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+
+    - name: Note the packages
+      ansible.builtin.set_fact:
+        installed: "{{ ansible_facts['packages'] | list }}"
+
+    # Every step below only reads, so they all run in a dry run too.
+    - name: Read the settings
+      become: true
+      block:
+        - name: Read the state of the logging services
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=Id, --property=ActiveState, --property=UnitFileState,
+                   systemd-journald.service, rsyslog.service, systemd-journal-remote.socket, systemd-journal-upload.service]
+          check_mode: false
+          changed_when: false
+          register: log_units
+
+        - name: Read journald's settings
+          ansible.builtin.command:
+            argv: [systemd-analyze, cat-config, systemd/journald.conf]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: journald_conf
+
+        - name: Look for the journal's folder on disk
+          ansible.builtin.stat:
+            path: /var/log/journal
+          register: journal_dir
+
+        - name: Read rsyslog's file rights and inputs
+          ansible.builtin.shell: >-
+            grep -rhsE '^\s*(\$FileCreateMode|\$ModLoad\s+im(tcp|udp|relp)|module\(load="im(tcp|udp|relp)"|input\(type="im(tcp|udp|relp)")'
+            /etc/rsyslog.conf /etc/rsyslog.d/ || true
+          check_mode: false
+          changed_when: false
+          register: rsyslog_conf
+
+        - name: Find log files others may change or read
+          ansible.builtin.shell: >-
+            find /var/log -xdev -type f \(
+            -perm /o+w -o -perm /o+x -o -perm /g+w ! -name lastlog ! -name 'wtmp*' ! -name 'btmp*'
+            -o -perm /o+r ! -name lastlog ! -name 'wtmp*' \)
+            -printf '%m %u:%g %p\n' | head -n 51
+          check_mode: false
+          changed_when: false
+          register: open_logs
+
+        - name: Look for the AIDE database
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop: "{{ aide_databases }}"
+          register: aide_db
+
+        - name: Read how AIDE is run regularly
+          ansible.builtin.shell: >-
+            systemctl list-unit-files --no-legend --state=enabled '*aide*.timer' 2>/dev/null;
+            grep -rhsE '^[^#]*(/aide|^aide|\saide)\s+(--check|-C)' /etc/crontab /etc/cron.d /var/spool/cron 2>/dev/null;
+            true
+          check_mode: false
+          changed_when: false
+          register: aide_runs
+
+    - name: Weigh the logs and file checks
+      tags: [judge]
+      vars:
+        # systemctl prints Id= first for each unit, so a line holds the state of the last Id above it.
+        units: |-
+          {%- set ns = namespace(id='', out={}) -%}
+          {%- for line in log_units.stdout.splitlines() -%}
+          {%- if line.startswith('Id=') -%}
+          {%- set ns.id = line[3:] -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'active': false, 'enabled': false}}) -%}
+          {%- elif ns.id and line == 'ActiveState=active' -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'active': true}}, recursive=true) -%}
+          {%- elif ns.id and line is match('UnitFileState=(enabled|static)') -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'enabled': true}}, recursive=true) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+        unit_off: {active: false, enabled: false}
+        jlines: "{{ journald_conf.stdout_lines | default([]) | map('trim') | reject('match', '[#;]') | list }}"
+        # The shipped journald.conf lists the built-in defaults as comments, such as #Storage=auto.
+        jdefaults: "{{ journald_conf.stdout_lines | default([]) | map('trim') | select('match', '#[A-Za-z]+=') | map('regex_replace', '^#', '') | list }}"
+        storage: "{{ (jlines | select('match', 'Storage=') | list or jdefaults) | select('match', 'Storage=') | map('regex_replace', '^Storage=', '') | list | last | default('auto') }}"
+        compress: "{{ (jlines | select('match', 'Compress=') | list or jdefaults) | select('match', 'Compress=') | map('regex_replace', '^Compress=', '') | list | last | default('yes') }}"
+        forward: "{{ (jlines | select('match', 'ForwardToSyslog=') | list or jdefaults) | select('match', 'ForwardToSyslog=') | map('regex_replace', '^ForwardToSyslog=', '') | list | last | default('no') }}"
+        rsyslog_on: "{{ (units['rsyslog.service'] | default(unit_off)).active }}"
+        file_mode: "{{ rsyslog_conf.stdout_lines | select('search', 'FileCreateMode') | map('regex_replace', '^.*FileCreateMode\\s+', '') | map('trim') | list | last | default('0644') }}"
+        remote_inputs: "{{ rsyslog_conf.stdout_lines | reject('search', 'FileCreateMode') | list }}"
+        open_files: "{{ open_logs.stdout_lines | select | list }}"
+        aide_db_found: "{{ aide_db.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+        aide_scheduled: "{{ aide_runs.stdout_lines | select | list }}"
+      ansible.builtin.set_fact:
+        checks:
+          - id: journald-on
+            state: "{{ 'met' if (units['systemd-journald.service'] | default(unit_off)).active else 'not met' }}"
+            text: journald runs
+          - id: journald-storage
+            state: "{{ 'met' if storage == 'persistent' or (storage == 'auto' and journal_dir.stat.exists) else 'not met' }}"
+            text: "journald keeps the journal on disk: Storage is {{ storage }}{{ ', and /var/log/journal exists' if storage == 'auto' and journal_dir.stat.exists else '' }}"
+          - id: journald-compress
+            state: "{{ 'met' if compress | lower in ['yes', 'true', '1', 'on'] else 'not met' }}"
+            text: "journald compresses large entries: Compress is {{ compress }}"
+          - id: journald-remote
+            state: "{{ 'not met' if (units['systemd-journal-remote.socket'] | default(unit_off)).active else 'met' }}"
+            text: journald takes no logs from other machines (systemd-journal-remote.socket is off)
+          - id: journald-forward
+            state: "{{ 'met' if (forward | lower in ['yes', 'true', '1', 'on']) == rsyslog_on | bool else 'not met' }}"
+            text: >-
+              journald hands its entries to rsyslog only when rsyslog runs: ForwardToSyslog is {{ forward }},
+              rsyslog {{ 'runs' if rsyslog_on | bool else 'does not run' }}
+          - id: rsyslog-file-mode
+            state: "{{ ('met' if file_mode in ['0640', '0600', '0440', '0400', '0000', '640', '600'] else 'not met') if rsyslog_on | bool else 'not checked' }}"
+            text: "rsyslog makes log files 0640 or tighter: $FileCreateMode is {{ file_mode if rsyslog_conf.stdout_lines | select('search', 'FileCreateMode') | list else 'not set (0644)' }}{{ '' if rsyslog_on | bool else ' (rsyslog does not run)' }}"
+          - id: rsyslog-no-remote
+            state: "{{ ('not met' if remote_inputs else 'met') if rsyslog_on | bool else 'not checked' }}"
+            text: "rsyslog takes no logs from other machines{{ (': ' ~ remote_inputs | join(' | ')) if remote_inputs else '' }}"
+          - id: log-rights
+            state: "{{ 'not met' if open_files else 'met' }}"
+            text: >-
+              Log files under /var/log are closed to others{{ (': ' ~ open_files[:10] | join(', ')
+              ~ (' and more' if open_files | length > 10 else '')) if open_files else '' }}
+          - id: aide-installed
+            state: "{{ 'met' if 'aide' in installed else 'not met' }}"
+            text: AIDE is installed
+          - id: aide-database
+            state: "{{ 'met' if aide_db_found else 'not met' }}"
+            text: "AIDE has a database to compare with{{ (': ' ~ aide_db_found | join(', ')) if aide_db_found else ': there is none' }}"
+          - id: aide-regular
+            state: "{{ 'met' if aide_scheduled else 'not met' }}"
+            text: "AIDE checks the files regularly{{ (': ' ~ aide_scheduled | join(' | ')) if aide_scheduled else ': no timer or cron entry runs it' }}"
+          - id: auditd
+            state: not checked
+            text: auditd and its rules (Level 2 for the most part). No task covers them
+          - id: logrotate
+            state: not checked
+            text: How long logs are kept (logrotate). Check it by hand
+
+    - name: Put the findings in one list
+      tags: [judge]
+      vars:
+        accepted: "{{ (cis_accepted | default({})).keys() | list }}"
+      ansible.builtin.set_fact:
+        not_met: "{{ checks | selectattr('state', 'equalto', 'not met') | rejectattr('id', 'in', accepted) | list }}"
+        report: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for c in checks if c.state == 'met' -%}{%- set ns.lines = ns.lines + ['met: ' ~ c.text] -%}{%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id in accepted -%}
+          {%- set ns.lines = ns.lines + ['met, accepted difference on this server: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id not in accepted -%}
+          {%- set ns.lines = ns.lines + ['NOT MET: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not checked' -%}{%- set ns.lines = ns.lines + ['not checked: ' ~ c.text] -%}{%- endfor -%}
+          {{ ns.lines }}
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ report }}"
+
+    - name: Fail when something is not met
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ not_met | length }} of the checks are not met on {{ inventory_hostname }}:
+          {{ not_met | map(attribute='id') | unique | join(', ') }}. The list above says what was found.
+      when: not_met | length > 0

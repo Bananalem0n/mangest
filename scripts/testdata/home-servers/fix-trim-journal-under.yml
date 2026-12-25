@@ -1,0 +1,9 @@
+# A dry run with a 488 MB journal: nothing to trim.
+# playbook: trim-journal
+# rc: 0
+# mode: check
+# expect: The journal takes 488.0 MB, under 500 MB.
+# expect: changed=0
+journal_max_mb: 500
+usage:
+  stdout: "Archived and active journals take up 488.0M in the file system."

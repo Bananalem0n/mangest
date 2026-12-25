@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_org.ssgproject.content_benchmark_UBUNTU_24-04">
+  <TestResult id="xccdf_org.ssgproject.content_testresult_cis">
+    <profile idref="xccdf_org.ssgproject.content_profile_cis_level1_server"/>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_pass_rule"><result>pass</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_fail_rule"><result>fail</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_na_rule"><result>notapplicable</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_nc_rule"><result>notchecked</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_unk_rule"><result>unknown</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_info_rule"><result>informational</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_err_rule"><result>error</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_fix_rule"><result>fixed</result></rule-result>
+    <rule-result idref="xccdf_org.ssgproject.content_rule_nsel_rule"><result>notselected</result></rule-result>
+  </TestResult>
+</Benchmark>

@@ -1,0 +1,10 @@
+name: "CIS check: logs and file checks"
+summary: Check journald, rsyslog, the rights on log files and AIDE against CIS Level 1. Changes nothing.
+guidance: |-
+  It checks that journald runs and keeps the journal on disk, compressed, and takes no logs from other machines; that journald hands entries to rsyslog only when rsyslog runs; that rsyslog creates its files closed to others; that no log file under /var/log is open to others; and that AIDE is installed, has a database and runs regularly.
+  The run fails when something is not met, so it can be marked as a standard. It ends with one list: met, NOT MET (with an id in brackets), and not checked.
+  auditd is not checked: most of its rules are Level 2.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-check-logs.yml
+changes_servers: false
+timeout_seconds: 900

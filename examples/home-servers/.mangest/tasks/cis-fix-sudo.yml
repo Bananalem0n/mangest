@@ -1,0 +1,10 @@
+name: "CIS fix: sudo settings"
+summary: Make sudo run commands in their own terminal, keep a log file, and ask for the password again after 5 minutes.
+guidance: |-
+  It writes one file, /etc/sudoers.d/60-mangest-cis, with use_pty, logfile=/var/log/sudo.log and timestamp_timeout=5 (or a stricter time already set elsewhere). visudo checks the file before it is put in place, so a mistake cannot break sudo, and the run ends by checking that sudo still works.
+  It never changes who may use sudo, nor whether sudo asks for a password. sudo without a password is reported by "CIS check: sign-in" and left as it is, since mangest may need it.
+  It refuses to run when /etc/sudoers does not read /etc/sudoers.d.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-sudo.yml
+changes_servers: true
+timeout_seconds: 600

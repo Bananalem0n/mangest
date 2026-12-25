@@ -1,0 +1,151 @@
+- name: Harden processes as CIS Level 1 asks
+  hosts: all
+  gather_facts: true
+  vars:
+    crash_reporter: "off"
+    settings_file: /etc/sysctl.d/60-mangest-cis-process.conf
+    newline: "\n"
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the crash reporter choice
+      ansible.builtin.assert:
+        that:
+          - crash_reporter in ['off', 'leave']
+        fail_msg: "Crash reporter must be off or leave, not {{ crash_reporter }}."
+        quiet: true
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+
+    # Only reads the kernel's values, so it runs in a dry run too.
+    - name: Read the values the kernel uses now
+      ansible.builtin.command:
+        argv: [sysctl, -e, kernel.randomize_va_space, kernel.yama.ptrace_scope, fs.suid_dumpable]
+      check_mode: false
+      changed_when: false
+      register: before
+
+    - name: Weigh what would change
+      tags: [judge]
+      vars:
+        k: "{{ dict(before.stdout_lines | select('search', ' = ') | map('split', ' = ', 1)) }}"
+      ansible.builtin.set_fact:
+        # A stricter ptrace scope (2 or 3) is kept; the benchmark asks for at least 1.
+        wanted:
+          kernel.randomize_va_space: "2"
+          kernel.yama.ptrace_scope: "{{ k['kernel.yama.ptrace_scope'] if k['kernel.yama.ptrace_scope'] | default('') in ['2', '3'] else '1' }}"
+          fs.suid_dumpable: "0"
+        to_change: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for key, want in {'kernel.randomize_va_space': '2', 'fs.suid_dumpable': '0'}.items() if key in k and k[key] != want -%}
+          {%- set ns.out = ns.out + [key ~ ' from ' ~ k[key] ~ ' to ' ~ want] -%}
+          {%- endfor -%}
+          {%- if k['kernel.yama.ptrace_scope'] | default('1') == '0' -%}
+          {%- set ns.out = ns.out + ['kernel.yama.ptrace_scope from 0 to 1'] -%}
+          {%- endif -%}
+          {{ ns.out }}
+
+    - name: Say what a real run would change in the kernel
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ ['These values would change:'] + to_change if to_change else ['The kernel already uses every value.'] }}"
+      changed_when: to_change | length > 0
+      when: ansible_check_mode
+
+    # apport sets fs.suid_dumpable back to 2 each time it starts, so the value would not hold.
+    - name: Switch the crash reporter off (Ubuntu)
+      when: crash_reporter == 'off' and 'apport' in ansible_facts['packages']
+      become: true
+      block:
+        - name: Stop the crash reporter and keep it from starting
+          ansible.builtin.systemd_service:
+            name: apport.service
+            enabled: false
+            state: stopped
+
+        - name: Switch the crash reporter off in its settings
+          ansible.builtin.lineinfile:
+            path: /etc/default/apport
+            regexp: '^\s*enabled\s*='
+            line: enabled=0
+
+    - name: Write the kernel values to their own settings file
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ settings_file }}"
+        content: |
+          # Written by mangest: CIS Level 1 process hardening. Change the task, not this file.
+          {{ wanted | dict2items | map(attribute='key') | zip(wanted | dict2items | map(attribute='value')) | map('join', ' = ') | join(newline) }}
+        owner: root
+        group: root
+        mode: "0644"
+      register: settings
+
+    - name: Limit core dumps to nothing for everyone
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/security/limits.d/60-mangest-cis-core.conf
+        content: |
+          # Written by mangest: CIS Level 1. No core dumps.
+          *     hard   core    0
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Make the folder for systemd's core dump settings
+      become: true
+      ansible.builtin.file:
+        path: /etc/systemd/coredump.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Keep no core dumps in systemd's handler
+      become: true
+      ansible.builtin.copy:
+        dest: /etc/systemd/coredump.conf.d/60-mangest-cis.conf
+        content: |
+          # Written by mangest: CIS Level 1. No core dumps.
+          [Coredump]
+          Storage=none
+          ProcessSizeMax=0
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Make the kernel use the values in that file now
+      become: true
+      ansible.builtin.command:
+        argv: [sysctl, -e, -p, "{{ settings_file }}"]
+      changed_when: to_change | length > 0
+      when: not ansible_check_mode and (settings is changed or to_change | length > 0)
+
+    - name: Read the values again
+      ansible.builtin.command:
+        argv: [sysctl, -e, kernel.randomize_va_space, kernel.yama.ptrace_scope, fs.suid_dumpable]
+      changed_when: false
+      register: after
+      when: not ansible_check_mode
+
+    - name: Check that the kernel uses every value
+      vars:
+        k: "{{ dict(after.stdout_lines | select('search', ' = ') | map('split', ' = ', 1)) }}"
+      ansible.builtin.assert:
+        that:
+          - wanted | dict2items | selectattr('key', 'in', k) | map(attribute='key') | map('extract', k) | list
+            == wanted | dict2items | selectattr('key', 'in', k) | map(attribute='value') | list
+        fail_msg: >-
+          The kernel on {{ inventory_hostname }} does not use every value of {{ settings_file }}.
+          Something else sets them, such as the crash reporter; look in /etc/sysctl.d and at apport.
+        quiet: true
+      when: not ansible_check_mode

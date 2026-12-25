@@ -1,0 +1,234 @@
+- name: Check services against CIS Level 1
+  hosts: all
+  gather_facts: true
+  vars:
+    # Server software the benchmark wants absent. An entry is met when none of
+    # its packages is installed, or when they are installed but every unit is
+    # masked and stopped (a package another one needs).
+    server_software:
+      - {id: autofs, title: autofs, ubuntu: [autofs], alma: [autofs], units: [autofs.service]}
+      - {id: avahi, title: avahi, ubuntu: [avahi-daemon], alma: [avahi], units: [avahi-daemon.service, avahi-daemon.socket]}
+      - {id: dhcp, title: a DHCP server, ubuntu: [isc-dhcp-server, kea], alma: [dhcp-server, kea],
+         units: [isc-dhcp-server.service, isc-dhcp-server6.service, dhcpd.service, dhcpd6.service, kea-dhcp4-server.service, kea-dhcp6-server.service, kea-dhcp4.service, kea-dhcp6.service]}
+      - {id: dns, title: a DNS server, ubuntu: [bind9], alma: [bind], units: [named.service]}
+      - {id: dnsmasq, title: dnsmasq, ubuntu: [dnsmasq], alma: [dnsmasq], units: [dnsmasq.service]}
+      - {id: ftp, title: an FTP server, ubuntu: [vsftpd], alma: [vsftpd], units: [vsftpd.service]}
+      - {id: ldap, title: an LDAP server, ubuntu: [slapd], alma: [openldap-servers], units: [slapd.service]}
+      - {id: mail-access, title: an IMAP or POP3 server, ubuntu: [dovecot-imapd, dovecot-pop3d], alma: [dovecot, cyrus-imapd],
+         units: [dovecot.service, dovecot.socket, cyrus-imapd.service]}
+      - {id: nfs, title: an NFS server, ubuntu: [nfs-kernel-server], alma: [nfs-utils], units: [nfs-server.service]}
+      - {id: nis, title: a NIS server, ubuntu: [ypserv], alma: [ypserv], units: [ypserv.service]}
+      - {id: cups, title: a print server (cups), ubuntu: [cups], alma: [cups], units: [cups.service, cups.socket]}
+      - {id: rpcbind, title: rpcbind, ubuntu: [rpcbind], alma: [rpcbind], units: [rpcbind.service, rpcbind.socket]}
+      - {id: rsync, title: an rsync server, ubuntu: [rsync], alma: [rsync-daemon], units: [rsync.service, rsyncd.service, rsyncd.socket]}
+      - {id: samba, title: samba, ubuntu: [samba], alma: [samba], units: [smbd.service, smb.service]}
+      - {id: snmp, title: an SNMP server, ubuntu: [snmpd], alma: [net-snmp], units: [snmpd.service]}
+      - {id: tftp, title: a TFTP server, ubuntu: [tftpd-hpa], alma: [tftp-server], units: [tftpd-hpa.service, tftp.socket]}
+      - {id: proxy, title: a web proxy (squid), ubuntu: [squid], alma: [squid], units: [squid.service]}
+      - {id: web, title: a web server, ubuntu: [apache2, nginx], alma: [httpd, nginx], units: [apache2.service, nginx.service, httpd.service, httpd.socket]}
+      - {id: xinetd, title: xinetd, ubuntu: [xinetd], alma: [xinetd], units: [xinetd.service]}
+    client_software:
+      - {id: nis, title: the NIS client, ubuntu: [nis], alma: [ypbind]}
+      - {id: rsh, title: the rsh client, ubuntu: [rsh-client], alma: [rsh]}
+      - {id: talk, title: the talk client, ubuntu: [talk], alma: [talk]}
+      - {id: telnet, title: the telnet client, ubuntu: [telnet, inetutils-telnet], alma: [telnet]}
+      - {id: ldap, title: the LDAP client tools, ubuntu: [ldap-utils], alma: [openldap-clients]}
+      - {id: ftp, title: the FTP client, ubuntu: [ftp, tnftp], alma: [ftp]}
+    other_units: [chrony.service, chronyd.service, systemd-timesyncd.service, cron.service, crond.service]
+    cron_files:
+      - {path: /etc/crontab, most: "0600", groups: [root]}
+      - {path: /etc/cron.hourly, most: "0700", groups: [root]}
+      - {path: /etc/cron.daily, most: "0700", groups: [root]}
+      - {path: /etc/cron.weekly, most: "0700", groups: [root]}
+      - {path: /etc/cron.monthly, most: "0700", groups: [root]}
+      - {path: /etc/cron.d, most: "0700", groups: [root]}
+      - {path: /etc/cron.allow, most: "0640", groups: [root, crontab], needed: true}
+      - {path: /etc/cron.deny, most: "0640", groups: [root, crontab]}
+      - {path: /etc/at.allow, most: "0640", groups: [root, daemon], needed_with: at}
+      - {path: /etc/at.deny, most: "0640", groups: [root, daemon]}
+    too_open:
+      "0600": [xusr, rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0640": [xusr, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0700": [rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+    mail_ports: ["25", "465", "587"]
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+
+    - name: Note the system and its packages
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+        installed: "{{ ansible_facts['packages'] | list }}"
+
+    # Every step below only reads, so they all run in a dry run too.
+    - name: Read the settings
+      become: true
+      block:
+        - name: Read the state of the services
+          ansible.builtin.command:
+            argv: "{{ ['systemctl', 'show', '--property=Id', '--property=LoadState', '--property=ActiveState', '--property=UnitFileState']
+                      + (server_software | map(attribute='units') | flatten) + other_units }}"
+          check_mode: false
+          changed_when: false
+          register: unit_states
+
+        - name: Read the time servers chrony uses
+          ansible.builtin.shell: >-
+            grep -hsE '^\s*(server|pool|peer)\s' /etc/chrony/chrony.conf /etc/chrony/conf.d/*.conf
+            /etc/chrony/sources.d/*.sources /etc/chrony.conf /etc/chrony.d/*.conf || true
+          check_mode: false
+          changed_when: false
+          register: chrony_sources
+
+        - name: Read which user chrony runs as
+          ansible.builtin.command:
+            argv: [ps, -C, chronyd, -o, user=]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: chrony_user
+
+        - name: Look at the cron and at files
+          ansible.builtin.stat:
+            path: "{{ item.path }}"
+          loop: "{{ cron_files }}"
+          loop_control:
+            label: "{{ item.path }}"
+          register: cron_stats
+
+        - name: Read what listens on the network
+          ansible.builtin.command:
+            argv: [ss, -H, -t, -u, -l, -n, -p]
+          check_mode: false
+          changed_when: false
+          register: listening
+
+    - name: Weigh what listens on the network
+      tags: [judge]
+      ansible.builtin.set_fact:
+        listeners: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for line in listening.stdout_lines if line | trim -%}
+          {%- set f = line.split() -%}
+          {%- set program = line | regex_search('users:\(\("(?P<p>[^"]+)"', '\g<p>') | default(['?'], true) | first -%}
+          {%- set ns.out = ns.out + [{'proto': f[0], 'address': f[4], 'port': f[4].rsplit(':', 1)[-1], 'host': f[4].rsplit(':', 1)[0], 'program': program}] -%}
+          {%- endfor -%}
+          {{ ns.out | unique | list }}
+
+    - name: Say what listens on the network
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ listeners | map(attribute='proto') | zip(listeners | map(attribute='address'), listeners | map(attribute='program')) | map('join', ' ') | list or ['Nothing listens on the network.'] }}"
+
+    - name: Weigh the services
+      tags: [judge]
+      vars:
+        family: "{{ 'ubuntu' if ubuntu | bool else 'alma' }}"
+        # systemctl prints Id= first for each unit, so a line holds the state of the last Id above it.
+        units: |-
+          {%- set ns = namespace(id='', out={}) -%}
+          {%- for line in unit_states.stdout.splitlines() -%}
+          {%- if line.startswith('Id=') -%}
+          {%- set ns.id = line[3:] -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'exists': true, 'active': false, 'enabled': false, 'masked': false}}) -%}
+          {%- elif ns.id and line.startswith('LoadState=not-found') -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'exists': false}}, recursive=true) -%}
+          {%- elif ns.id and line in ['ActiveState=active', 'ActiveState=activating', 'ActiveState=reloading'] -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'active': true}}, recursive=true) -%}
+          {%- elif ns.id and line is match('UnitFileState=(enabled|enabled-runtime|static|indirect|alias)$') -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'enabled': true}}, recursive=true) -%}
+          {%- elif ns.id and line.startswith('UnitFileState=masked') -%}
+          {%- set ns.out = ns.out | combine({ns.id: {'masked': true}}, recursive=true) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+        none_unit: {exists: false, active: false, enabled: false, masked: true}
+      ansible.builtin.set_fact:
+        service_checks: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for s in server_software -%}
+          {%- set have = s[family] | select('in', installed) | list -%}
+          {%- set present = s.units | select('in', units) | map('extract', units) | selectattr('exists') | list -%}
+          {%- set running = present | selectattr('active') | list | length > 0 -%}
+          {%- set unmasked = present | rejectattr('masked') | list | length > 0 -%}
+          {%- if not have -%}
+          {%- set ns.out = ns.out + [{'id': 'server-' ~ s.id, 'state': 'met', 'text': s.title ~ ' is not installed'}] -%}
+          {%- elif not running and not unmasked -%}
+          {%- set ns.out = ns.out + [{'id': 'server-' ~ s.id, 'state': 'met', 'text': s.title ~ ' is not installed: ' ~ have | join(', ') ~ ' is, with its services masked and stopped'}] -%}
+          {%- else -%}
+          {%- set ns.out = ns.out + [{'id': 'server-' ~ s.id, 'state': 'not met', 'text': s.title ~ ' is not installed: ' ~ have | join(', ') ~ ' is' ~ (', and running' if running else '')}] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- for c in client_software -%}
+          {%- set have = c[family] | select('in', installed) | list -%}
+          {%- set ns.out = ns.out + [{'id': 'client-' ~ c.id, 'state': 'not met' if have else 'met', 'text': c.title ~ ' is not installed' ~ ((': ' ~ have | join(', ') ~ ' is') if have else '')}] -%}
+          {%- endfor -%}
+          {%- set chrony_on = (units['chrony.service'] | default(none_unit)).active or (units['chronyd.service'] | default(none_unit)).active -%}
+          {%- set timesyncd_on = (units['systemd-timesyncd.service'] | default(none_unit)).active -%}
+          {%- set ns.out = ns.out + [{'id': 'time-sync', 'state': 'met' if (chrony_on or timesyncd_on) and not (chrony_on and timesyncd_on) else 'not met',
+               'text': 'One time sync service runs: ' ~ (['chrony'] if chrony_on else []) | union(['systemd-timesyncd'] if timesyncd_on else []) | join(' and ') | default('none', true)}] -%}
+          {%- if chrony_on -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'chrony-servers', 'state': 'met' if chrony_sources.stdout_lines else 'not met', 'text': 'chrony has time servers set: ' ~ (chrony_sources.stdout_lines | length) ~ ' lines'},
+               {'id': 'chrony-user', 'state': 'met' if chrony_user.stdout | trim not in ['', 'root'] else 'not met', 'text': 'chrony does not run as root: it runs as ' ~ (chrony_user.stdout | trim or 'unknown')}] -%}
+          {%- endif -%}
+          {%- set cron = units['cron.service' if ubuntu | bool else 'crond.service'] | default(none_unit) -%}
+          {%- set ns.out = ns.out + [{'id': 'cron-on', 'state': 'met' if cron.active and cron.enabled else 'not met',
+               'text': 'cron is on and starts at boot' ~ ('' if cron.active and cron.enabled else ': it is ' ~ ('running' if cron.active else 'stopped') ~ ' and ' ~ ('enabled' if cron.enabled else 'not enabled'))}] -%}
+          {%- for r in cron_stats.results -%}
+          {%- if r.stat.exists -%}
+          {%- set bad = too_open[r.item.most] | map('extract', r.stat) | select | list | length > 0 or r.stat.pw_name != 'root' or r.stat.gr_name not in r.item.groups -%}
+          {%- set ns.out = ns.out + [{'id': 'cron-rights', 'state': 'not met' if bad else 'met',
+               'text': r.item.path ~ ' is ' ~ r.item.most ~ ' or tighter, owned by root:' ~ r.item.groups | join('|') ~ ': it is ' ~ r.stat.mode ~ ' ' ~ r.stat.pw_name ~ ':' ~ r.stat.gr_name}] -%}
+          {%- elif r.item.needed | default(false) or r.item.needed_with | default('') in installed -%}
+          {%- set ns.out = ns.out + [{'id': 'cron-allow', 'state': 'not met', 'text': r.item.path ~ ' says who may use it: there is none'}] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set open_mail = listeners | selectattr('port', 'in', mail_ports) | rejectattr('host', 'match', '^(127\.|\[::1\]|::1)') | list -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'mail-local', 'state': 'not met' if open_mail else 'met',
+                'text': 'A mail server listens only on the server itself' ~ ((': ' ~ open_mail | map(attribute='address') | join(', ') ~ ' is open') if open_mail else '')},
+               {'id': 'listening', 'state': 'not checked', 'text': 'Only the services you want listen: compare the list above with what this server is for'}] -%}
+          {{ ns.out }}
+
+    - name: Put the findings in one list
+      tags: [judge]
+      vars:
+        checks: "{{ service_checks }}"
+        accepted: "{{ (cis_accepted | default({})).keys() | list }}"
+      ansible.builtin.set_fact:
+        not_met: "{{ checks | selectattr('state', 'equalto', 'not met') | rejectattr('id', 'in', accepted) | list }}"
+        report: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for c in checks if c.state == 'met' -%}{%- set ns.lines = ns.lines + ['met: ' ~ c.text] -%}{%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id in accepted -%}
+          {%- set ns.lines = ns.lines + ['met, accepted difference on this server: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id not in accepted -%}
+          {%- set ns.lines = ns.lines + ['NOT MET: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not checked' -%}{%- set ns.lines = ns.lines + ['not checked: ' ~ c.text] -%}{%- endfor -%}
+          {{ ns.lines }}
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ report }}"
+
+    - name: Fail when something is not met
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ not_met | length }} of the checks are not met on {{ inventory_hostname }}:
+          {{ not_met | map(attribute='id') | unique | join(', ') }}. The list above says what was found.
+      when: not_met | length > 0

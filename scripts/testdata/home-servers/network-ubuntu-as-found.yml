@@ -1,0 +1,56 @@
+# web-1's known network values: accept_redirects=1, rp_filter=2, and
+# Ubuntu's other defaults. No wireless, no Bluetooth.
+# playbook: cis-check-network
+# rc: 2
+# expect: met: net.ipv4.conf.all.rp_filter is 1: it is 2 (loose), an accepted difference: VPN tunnels need it
+# expect: NOT MET: net.ipv4.conf.all.accept_redirects is 0: it is 1 [accept-redirects]
+# expect: NOT MET: net.ipv4.conf.all.send_redirects is 0: it is 1 [send-redirects]
+# expect: NOT MET: net.ipv4.conf.all.log_martians is 1: it is 0 [log-martians]
+# expect: NOT MET: net.ipv6.conf.all.accept_ra is 0: it is 1 [accept-ra]
+# expect: met: net.ipv4.ip_forward is 0
+# expect: met: net.ipv4.tcp_syncookies is 1
+# expect: NOT MET: The sctp protocol module is off: can be loaded [module-sctp]
+# expect: met: The dccp protocol module is off: not on this system
+# expect: met: There is no wireless network interface
+# expect: met: Bluetooth is not installed
+# expect: not checked: Whether IPv6 should be on: decide by hand (it is on)
+# expect: of the checks are not met on localhost: send-redirects, accept-redirects, secure-redirects, log-martians, accept-ra, module-sctp.
+# absent: NOT MET: net.ipv4.conf.all.rp_filter
+# absent: NOT MET: net.ipv4.conf.default.rp_filter
+installed: [openssh-server]
+net_values:
+  stdout_lines:
+    - net.ipv4.ip_forward = 0
+    - net.ipv6.conf.all.forwarding = 0
+    - net.ipv4.conf.all.send_redirects = 1
+    - net.ipv4.conf.default.send_redirects = 1
+    - net.ipv4.icmp_ignore_bogus_error_responses = 1
+    - net.ipv4.icmp_echo_ignore_broadcasts = 1
+    - net.ipv4.conf.all.accept_redirects = 1
+    - net.ipv4.conf.default.accept_redirects = 1
+    - net.ipv6.conf.all.accept_redirects = 1
+    - net.ipv6.conf.default.accept_redirects = 1
+    - net.ipv4.conf.all.secure_redirects = 1
+    - net.ipv4.conf.default.secure_redirects = 1
+    - net.ipv4.conf.all.rp_filter = 2
+    - net.ipv4.conf.default.rp_filter = 2
+    - net.ipv4.conf.all.accept_source_route = 0
+    - net.ipv4.conf.default.accept_source_route = 0
+    - net.ipv6.conf.all.accept_source_route = 0
+    - net.ipv6.conf.default.accept_source_route = 0
+    - net.ipv4.conf.all.log_martians = 0
+    - net.ipv4.conf.default.log_martians = 0
+    - net.ipv4.tcp_syncookies = 1
+    - net.ipv6.conf.all.accept_ra = 1
+    - net.ipv6.conf.default.accept_ra = 1
+modprobe_config:
+  stdout_lines: []
+proc_modules:
+  stdout_lines: ["tls 155648 0 - Live 0x0000000000000000"]
+module_files:
+  files:
+    - {path: /lib/modules/7.0.0-1-aws/kernel/net/sctp/sctp.ko.zst}
+wireless:
+  stdout_lines: []
+bluetooth_state:
+  stdout_lines: [ActiveState=inactive, UnitFileState=]

@@ -1,0 +1,76 @@
+- name: Automatic security updates switched on
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Check that this server runs Debian, Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['os_family'] == 'Debian' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Debian, Ubuntu and RHEL-family servers (8 or later).
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Debian and Ubuntu
+      when: ansible_facts['os_family'] == 'Debian'
+      become: true
+      block:
+        - name: Install unattended-upgrades
+          ansible.builtin.apt:
+            name: unattended-upgrades
+            state: present
+
+        # The package's own 50unattended-upgrades already limits it to security updates.
+        - name: Switch on the daily list refresh and the daily security update
+          ansible.builtin.copy:
+            dest: /etc/apt/apt.conf.d/20auto-upgrades
+            content: |
+              APT::Periodic::Update-Package-Lists "1";
+              APT::Periodic::Unattended-Upgrade "1";
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Keep the daily timers on
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            enabled: true
+            state: started
+          loop: [apt-daily.timer, apt-daily-upgrade.timer]
+
+    - name: RHEL family
+      when: ansible_facts['os_family'] == 'RedHat'
+      become: true
+      block:
+        - name: Install dnf-automatic
+          ansible.builtin.dnf:
+            name: dnf-automatic
+            state: present
+          register: automatic_package
+
+        # In a dry run the package may not be installed yet, so its file and timer do not exist.
+        - name: Note whether dnf-automatic is there to set
+          ansible.builtin.set_fact:
+            automatic_present: "{{ not (ansible_check_mode and automatic_package is changed) }}"
+
+        - name: Install security updates only
+          ansible.builtin.lineinfile:
+            path: /etc/dnf/automatic.conf
+            regexp: '^upgrade_type\s*='
+            line: upgrade_type = security
+          when: automatic_present | bool
+
+        - name: Install them, not only download them
+          ansible.builtin.lineinfile:
+            path: /etc/dnf/automatic.conf
+            regexp: '^apply_updates\s*='
+            line: apply_updates = yes
+          when: automatic_present | bool
+
+        - name: Keep the daily timer on
+          ansible.builtin.systemd_service:
+            name: dnf-automatic.timer
+            enabled: true
+            state: started
+          when: automatic_present | bool

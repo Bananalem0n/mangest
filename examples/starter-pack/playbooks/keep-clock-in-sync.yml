@@ -1,0 +1,49 @@
+- name: Keep the clock in sync
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Check that this server runs Debian, Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['os_family'] == 'Debian' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Debian, Ubuntu and RHEL-family servers (8 or later).
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Install chrony
+      become: true
+      ansible.builtin.package:
+        name: chrony
+        state: present
+      register: chrony_package
+
+    # In a dry run chrony may not be installed yet, so its service and its tool do not exist.
+    - name: Note whether chrony is there to look at
+      ansible.builtin.set_fact:
+        chrony_present: "{{ not (ansible_check_mode and chrony_package is changed) }}"
+
+    - name: Keep chrony running and started at boot
+      become: true
+      ansible.builtin.service:
+        name: "{{ 'chrony' if ansible_facts['os_family'] == 'Debian' else 'chronyd' }}"
+        state: started
+        enabled: true
+      when: chrony_present | bool
+
+    # Only reads chrony's state, so it may run in a dry run too.
+    - name: Read how far the clock is off
+      ansible.builtin.command:
+        argv: [chronyc, tracking]
+      environment:
+        LC_ALL: C
+      check_mode: false
+      changed_when: false
+      register: tracking
+      when: chrony_present | bool
+
+    - name: Say how far the clock is off
+      ansible.builtin.debug:
+        msg: "{{ tracking.stdout_lines | select('match', '^(System time|Leap status)') | list }}"
+      when: chrony_present | bool

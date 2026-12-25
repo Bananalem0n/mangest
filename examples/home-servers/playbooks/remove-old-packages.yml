@@ -1,0 +1,97 @@
+- name: Remove old kernels and packages no longer needed
+  hosts: all
+  gather_facts: true
+  vars:
+    keep_kernels: 2
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the number of kernels to keep
+      ansible.builtin.assert:
+        that:
+          - keep_kernels | int >= 2
+          - keep_kernels | int <= 5
+        fail_msg: "Kernels to keep must be a whole number from 2 to 5, not {{ keep_kernels }}."
+        quiet: true
+
+    - name: Note the system and the kernel it runs
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+        running_kernel: "{{ ansible_facts['kernel'] }}"
+
+    # The same reads as "Old kernels and unneeded packages"; they only read, so they run in a dry run too.
+    - name: Ubuntu
+      when: ubuntu | bool
+      become: true
+      block:
+        - name: Find what a clean-up would remove
+          ansible.builtin.command:
+            argv: [apt-get, --simulate, --quiet, autoremove]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          register: apt_autoremove
+
+    - name: RHEL family
+      when: not ubuntu | bool
+      become: true
+      block:
+        - name: Find the packages no longer needed
+          ansible.builtin.command:
+            argv: [dnf, repoquery, --unneeded, --quiet, --queryformat, "%{name}-%{version}-%{release}.%{arch}"]
+          check_mode: false
+          changed_when: false
+          register: dnf_unneeded
+
+        - name: List the kernels beyond the newest to keep
+          ansible.builtin.command:
+            argv: [dnf, repoquery, --installed, --installonly, "--latest-limit=-{{ keep_kernels | int }}", --quiet,
+                   --queryformat, "%{name}-%{version}-%{release}.%{arch}"]
+          check_mode: false
+          changed_when: false
+          register: dnf_old_kernels
+
+    - name: Weigh what a clean-up would remove
+      tags: [judge]
+      vars:
+        apt_removals: "{{ apt_autoremove.stdout_lines | default([]) | select('match', 'Remv ') | map('split', ' ') | map(attribute=1) | list }}"
+        # Never the kernel that runs: dnf refuses to remove it, and the server needs it until it restarts.
+        dnf_old: "{{ dnf_old_kernels.stdout_lines | default([]) | select | reject('search', running_kernel) | list }}"
+      ansible.builtin.set_fact:
+        removals: "{{ apt_removals if ubuntu | bool else (dnf_unneeded.stdout_lines | default([]) | select | list) + dnf_old }}"
+        old_kernels: "{{ [] if ubuntu | bool else dnf_old }}"
+
+    - name: Say what a real run would remove
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ ('A real run would remove ' ~ removals | length ~ ' packages: ' ~ removals | join(', ')) if removals else 'Nothing to remove.' }}"
+      changed_when: removals | length > 0
+      when: ansible_check_mode
+
+    - name: Remove what apt no longer needs, old kernels included (Ubuntu)
+      become: true
+      ansible.builtin.apt:
+        autoremove: true
+      when: ubuntu | bool and removals | length > 0 and not ansible_check_mode
+
+    - name: Remove the old kernels (RHEL family)
+      become: true
+      ansible.builtin.dnf:
+        name: "{{ old_kernels }}"
+        state: absent
+      when: not ubuntu | bool and old_kernels | length > 0 and not ansible_check_mode
+
+    - name: Remove what dnf no longer needs (RHEL family)
+      become: true
+      ansible.builtin.dnf:
+        autoremove: true
+      when: not ubuntu | bool and removals | length > 0 and not ansible_check_mode

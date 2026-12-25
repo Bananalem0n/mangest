@@ -1,0 +1,150 @@
+- name: Keep the journal on disk and close the log files
+  hosts: all
+  gather_facts: true
+  vars:
+    journald_dropin: /etc/systemd/journald.conf.d/60-mangest-cis.conf
+    rsyslog_dropin: /etc/rsyslog.d/60-mangest-cis.conf
+    newline: "\n"
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    # Every step until the first change only reads, so they all run in a dry run too.
+    - name: Read whether rsyslog runs
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=ActiveState, rsyslog.service]
+      check_mode: false
+      changed_when: false
+      register: rsyslog_state
+
+    - name: Read rsyslog's file rights setting
+      become: true
+      ansible.builtin.shell: grep -rhsE '^\s*\$FileCreateMode' /etc/rsyslog.conf /etc/rsyslog.d/ || true
+      check_mode: false
+      changed_when: false
+      register: rsyslog_mode
+
+    - name: Find log files others may change or read
+      become: true
+      ansible.builtin.shell: >-
+        find /var/log -xdev -type f \(
+        -perm /o+w -o -perm /o+x -o -perm /g+w ! -name lastlog ! -name 'wtmp*' ! -name 'btmp*'
+        -o -perm /o+r ! -name lastlog ! -name 'wtmp*' \) -print
+      check_mode: false
+      changed_when: false
+      register: open_logs
+
+    - name: Weigh what would change
+      tags: [judge]
+      vars:
+        modes: "{{ rsyslog_mode.stdout_lines | map('regex_replace', '^.*FileCreateMode\\s+', '') | map('trim') | list }}"
+      ansible.builtin.set_fact:
+        rsyslog_on: "{{ 'ActiveState=active' in rsyslog_state.stdout_lines }}"
+        # rsyslog reads the journal only when journald hands its entries on.
+        journald_lines: "{{ ['Storage=persistent', 'Compress=yes'] + (['ForwardToSyslog=yes'] if 'ActiveState=active' in rsyslog_state.stdout_lines else []) }}"
+        rsyslog_needs_mode: "{{ 'ActiveState=active' in rsyslog_state.stdout_lines and (modes | length == 0 or modes | last not in ['0640', '0600', '0440', '0400']) }}"
+        # Sign-in records (lastlog, wtmp, btmp) keep the group write the system gives them.
+        log_fixes: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for path in open_logs.stdout_lines | select -%}
+          {%- set name = path | basename -%}
+          {%- if name == 'lastlog' or name.startswith('wtmp') -%}{%- set mode = 'a-x,o-w' -%}
+          {%- elif name.startswith('btmp') -%}{%- set mode = 'a-x,o-rwx' -%}
+          {%- else -%}{%- set mode = 'a-x,g-w,o-rwx' -%}
+          {%- endif -%}
+          {%- set ns.out = ns.out + [{'path': path, 'mode': mode}] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+
+    - name: Say which log files a real run would close
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: >-
+          {{ (['These log files would lose rights: '] + log_fixes | map(attribute='path') | zip(log_fixes | map(attribute='mode')) | map('join', ' takes away ') | list)
+             if log_fixes else ['Every log file under /var/log is already closed.'] }}
+      when: ansible_check_mode
+
+    - name: Make the folder for journald's extra settings
+      become: true
+      ansible.builtin.file:
+        path: "{{ journald_dropin | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Keep the journal on disk, compressed
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ journald_dropin }}"
+        content: |
+          # Written by mangest: CIS Level 1 journald settings. Change the task, not this file.
+          [Journal]
+          {{ journald_lines | join(newline) }}
+        owner: root
+        group: root
+        mode: "0644"
+      register: journald_settings
+
+    - name: Make journald read its settings again
+      become: true
+      ansible.builtin.systemd_service:
+        name: systemd-journald.service
+        state: restarted
+      when: journald_settings is changed and not ansible_check_mode
+
+    - name: Make rsyslog create its log files closed to others
+      when: rsyslog_needs_mode | bool
+      become: true
+      block:
+        - name: Write rsyslog's file rights setting
+          ansible.builtin.copy:
+            dest: "{{ rsyslog_dropin }}"
+            content: |
+              # Written by mangest: CIS Level 1. New log files are 0640.
+              $FileCreateMode 0640
+            owner: root
+            group: root
+            mode: "0644"
+          register: rsyslog_settings
+
+        # rsyslogd -N1 checks the whole configuration without touching the running one.
+        - name: Check rsyslog's settings, and take the file back out if they are wrong
+          when: rsyslog_settings is changed and not ansible_check_mode
+          block:
+            - name: Check rsyslog's settings
+              ansible.builtin.command:
+                argv: [rsyslogd, -N1]
+              changed_when: false
+          rescue:
+            - name: Take the file back out
+              ansible.builtin.file:
+                path: "{{ rsyslog_dropin }}"
+                state: absent
+
+            - name: Stop here
+              ansible.builtin.fail:
+                msg: "rsyslog did not accept the new setting on {{ inventory_hostname }}, so it was taken back out. Nothing else changed in rsyslog."
+
+        - name: Make rsyslog read its settings again
+          ansible.builtin.systemd_service:
+            name: rsyslog.service
+            state: restarted
+          when: rsyslog_settings is changed and not ansible_check_mode
+
+    - name: Take away the rights that are too open on log files
+      become: true
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: file
+        mode: "{{ item.mode }}"
+      loop: "{{ log_fixes }}"
+      loop_control:
+        label: "{{ item.path }}"

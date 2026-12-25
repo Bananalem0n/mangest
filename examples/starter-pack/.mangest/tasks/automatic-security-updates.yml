@@ -1,0 +1,10 @@
+name: Automatic security updates switched on
+summary: Make each server install its security updates by itself every day.
+guidance: |-
+  On Debian and Ubuntu it installs and switches on unattended-upgrades. On RHEL-family systems it installs dnf-automatic, set to security updates only, and switches on its daily timer.
+  It does not restart servers. Run "Restart if an update needs it" now and then, or at a quiet time each week.
+  Settings you already wrote in the unattended-upgrades files are kept.
+  Needs a server user that may use sudo.
+playbook: playbooks/automatic-security-updates.yml
+changes_servers: true
+timeout_seconds: 1800

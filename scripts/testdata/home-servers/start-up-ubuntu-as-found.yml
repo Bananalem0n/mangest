@@ -1,0 +1,98 @@
+# web-1 as found: AppArmor on, /tmp not a mount of its own,
+# Ubuntu's banners, the crash reporter on, grub.cfg readable by all.
+# playbook: cis-check-start-up
+# rc: 2
+# expect: NOT MET: /tmp is a mount of its own: it is part of / [mount-tmp]
+# expect: NOT MET: /dev/shm is mounted with nodev, nosuid, noexec: noexec missing [mount-dev-shm]
+# expect: not checked: /home options: not a mount of its own
+# expect: NOT MET: The cramfs module is off: can be loaded [module-cramfs]
+# expect: met: The hfs module is off: switched off
+# expect: NOT MET: The hfsplus module is off: can be loaded [module-hfsplus]
+# expect: met: The usb-storage module is off: not on this system
+# expect: NOT MET: The jffs2 module is off: loaded now [module-jffs2]
+# expect: met: Package sources are checked for signatures
+# expect: met: AppArmor is on
+# expect: met: AppArmor profiles are in use: 113 loaded, 0 programs run outside the profile they have
+# expect: NOT MET: The crash reporter (apport) is off: ActiveState=active, UnitFileState=enabled [apport]
+# expect: met: Address layout randomization is full: kernel.randomize_va_space is 2
+# expect: met: Programs cannot trace programs they did not start: kernel.yama.ptrace_scope is 1
+# expect: NOT MET: Programs that change user leave no core dump: fs.suid_dumpable is 2 [core-setuid]
+# expect: NOT MET: Core dumps are limited to 0 for everyone (* hard core 0): it is not set [core-limit]
+# expect: met: prelink is not installed
+# expect: NOT MET: /boot/grub/grub.cfg is 0600 or tighter, owned by root:root: it is 0444 root:root [boot-rights]
+# expect: met: /etc/motd tells nothing about the system: there is none
+# expect: NOT MET: /etc/issue tells nothing about the system: it names the system or its version [banner-issue]
+# expect: NOT MET: /etc/issue.net tells nothing about the system: it names the system or its version [banner-issue-net]
+# expect: met: /etc/issue is 0644 or tighter, owned by root:root: it is 0644 root:root
+# expect: not checked: A bootloader password
+# expect: of the checks are not met on localhost: module-cramfs, module-freevxfs, module-hfsplus, module-jffs2, mount-tmp, mount-dev-shm, boot-rights, banner-issue, banner-issue-net, apport, core-setuid, core-limit.
+# absent: met: systemd keeps no core dumps
+# absent: GNOME
+# absent: SELinux
+_file: &file {exists: true, rusr: true, wusr: true, xusr: false, rgrp: true, wgrp: false, xgrp: false, roth: true, woth: false, xoth: false, isuid: false, isgid: false, pw_name: root, gr_name: root}
+ubuntu: true
+os_id: ubuntu
+installed: [apparmor, apport, openssh-server, nginx]
+mounts:
+  - {mount: /, options: "rw,relatime,discard,errors=remount-ro,commit=30"}
+  - {mount: /dev/shm, options: "rw,nosuid,nodev,inode64"}
+  - {mount: /boot/efi, options: "rw,relatime,fmask=0077,dmask=0077"}
+modprobe_config:
+  stdout_lines:
+    - blacklist hfs
+    - install hfs /bin/false
+    - blacklist hfsplus
+    - install hfsplus /usr/bin/true extra
+    - blacklist evbug
+proc_modules:
+  stdout_lines:
+    - "jffs2 245760 0 - Live 0x0000000000000000"
+    - "nls_iso8859_1 12288 1 - Live 0x0000000000000000"
+module_files:
+  files:
+    - {path: /lib/modules/7.0.0-1-aws/kernel/fs/cramfs/cramfs.ko.zst}
+    - {path: /lib/modules/7.0.0-1-aws/kernel/fs/freevxfs/freevxfs.ko.zst}
+    - {path: /lib/modules/7.0.0-1-aws/kernel/fs/hfs/hfs.ko.zst}
+    - {path: /lib/modules/7.0.0-1-aws/kernel/fs/hfsplus/hfsplus.ko.zst}
+    - {path: /lib/modules/7.0.0-1-aws/kernel/fs/jffs2/jffs2.ko.zst}
+cmdline:
+  stdout: "BOOT_IMAGE=/vmlinuz-7.0.0-1-aws root=PARTUUID=abc ro console=tty1 console=ttyS0 nvme_core.io_timeout=4294967295"
+apt_trust:
+  stdout_lines:
+    - '// APT::Get::AllowUnauthenticated "true";'
+    - 'Acquire::AllowInsecureRepositories "false";'
+aa_status:
+  rc: 0
+  stdout: |-
+    apparmor module is loaded.
+    113 profiles are loaded.
+    24 profiles are in enforce mode.
+    0 processes are unconfined but have a profile defined.
+boot_stats:
+  results:
+    - item: /boot/grub/grub.cfg
+      stat: {<<: *file, mode: "0444", wusr: false}
+process_values:
+  stdout_lines:
+    - kernel.randomize_va_space = 2
+    - kernel.yama.ptrace_scope = 1
+    - fs.suid_dumpable = 2
+core_limits:
+  stdout_lines: []
+coredump_program:
+  stat: {exists: false}
+coredump_conf:
+  rc: 1
+  stdout_lines: []
+apport_state:
+  stdout_lines: [ActiveState=active, UnitFileState=enabled]
+banner_texts:
+  results:
+    - {item: /etc/motd, rc: 1, stdout: ""}
+    - {item: /etc/issue, rc: 0, stdout: "Ubuntu 24.04.3 LTS \\n \\l"}
+    - {item: /etc/issue.net, rc: 0, stdout: "Authorized users only. Kernel \\r"}
+banner_stats:
+  results:
+    - {item: /etc/motd, stat: {exists: false}}
+    - {item: /etc/issue, stat: {<<: *file, mode: "0644"}}
+    - {item: /etc/issue.net, stat: {<<: *file, mode: "0644"}}

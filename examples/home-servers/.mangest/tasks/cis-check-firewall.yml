@@ -1,0 +1,10 @@
+name: "CIS check: firewall"
+summary: Check that one firewall is on, that it refuses what no rule allows, and its loopback rules, as CIS Level 1 asks. Changes nothing.
+guidance: |-
+  It reads ufw on Ubuntu, firewalld on RHEL-family systems, and the rules the kernel holds (nft list ruleset).
+  The run fails when something is not met, so it can be marked as a standard. It ends with one list: met, NOT MET (with an id in brackets), and not checked.
+  No task in this pack switches a firewall on. On a server reached only remotely, a firewall that refuses by default can lock everyone out at once. A firewall task needs a tested rule set first, one that keeps SSH, and any VPN the server is reached through, open.
+  Needs a server user that may use sudo, to read the rules.
+playbook: playbooks/cis-check-firewall.yml
+changes_servers: false
+timeout_seconds: 600

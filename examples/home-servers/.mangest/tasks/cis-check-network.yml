@@ -1,0 +1,12 @@
+name: "CIS check: network settings"
+summary: Check the kernel network values, unused network protocols, wireless and Bluetooth against CIS Level 1. Changes nothing.
+guidance: |-
+  It reads the kernel's network values (redirects, source routing, logging odd packets, SYN cookies, router adverts, forwarding), whether the dccp, tipc, rds and sctp modules can load, and whether the server has wireless or Bluetooth.
+  The run fails when something is not met, so it can be marked as a standard. It ends with one list: met, NOT MET (with an id in brackets), and not checked.
+  Reverse-path filtering at 2 (loose) is listed as an accepted difference: VPN tunnels need it, and the benchmark's 1 can break them. No task ever sets it to 1.
+  Forwarding on is not met unless the server accepts it in the inventory (id ip-forward). desk-1 does, since a container runtime needs it.
+  A wireless interface is not met; keep it if the server reaches the network through it.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-check-network.yml
+changes_servers: false
+timeout_seconds: 900

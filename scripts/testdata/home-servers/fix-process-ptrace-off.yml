@@ -1,0 +1,12 @@
+# A dry run on a RHEL-family server, where ptrace scope is 0 by default.
+# playbook: cis-fix-process-hardening
+# rc: 0
+# mode: check
+# expect: kernel.yama.ptrace_scope from 0 to 1
+# expect: changed=1
+# absent: suid_dumpable from
+before:
+  stdout_lines:
+    - kernel.randomize_va_space = 2
+    - kernel.yama.ptrace_scope = 0
+    - fs.suid_dumpable = 0

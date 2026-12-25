@@ -1,0 +1,41 @@
+# firewalld running with its default zone, and nftables.service on too.
+# playbook: cis-check-firewall
+# rc: 2
+# expect: met: A firewall is on: firewalld, nftables
+# expect: NOT MET: Only one firewall tool is in use: firewalld and nftables both are [fw-single]
+# expect: met: Traffic that no rule allows is refused: the firewalld zone target is default
+# expect: NOT MET: Loopback traffic is allowed and 127.0.0.0/8 from elsewhere is dropped: no rule drops 127.0.0.0/8 [fw-loopback]
+# expect: of the checks are not met on localhost: fw-single, fw-loopback.
+ubuntu: false
+firewall_units:
+  stdout: |-
+    Id=ufw.service
+    ActiveState=inactive
+
+    Id=firewalld.service
+    ActiveState=active
+
+    Id=nftables.service
+    ActiveState=active
+
+    Id=iptables.service
+    ActiveState=inactive
+firewalld_zone:
+  rc: 0
+  stdout: |-
+    public (active)
+      target: default
+      icmp-block-inversion: no
+      interfaces: enp1s0
+      services: cockpit dhcpv6-client ssh
+ruleset:
+  rc: 0
+  stdout: |-
+    table inet firewalld {
+    	chain filter_INPUT {
+    		type filter hook input priority filter + 10; policy accept;
+    		ct state { established, related } accept
+    		iifname "lo" accept
+    		reject with icmpx admin-prohibited
+    	}
+    }

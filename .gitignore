@@ -1,0 +1,23 @@
+/data/
+/mangest
+/bin/
+*.test
+*.out
+.DS_Store
+
+# The web page: bun's packages and Vite's output, and the copy of that
+# output scripts/build.sh embeds in the binary.
+/web/node_modules/
+/web/dist/
+/internal/web/dist/
+
+# Local secrets and databases.
+.env
+.env.*
+*.key
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+# A database from the first version, which the upgrade tests open.
+!/cmd/mangest/testdata/slice1/mangest.db

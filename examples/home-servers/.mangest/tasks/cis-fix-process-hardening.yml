@@ -1,0 +1,19 @@
+name: "CIS fix: process hardening"
+summary: Keep address layout randomization full, limit ptrace, and switch core dumps off, as CIS Level 1 asks.
+guidance: |-
+  It writes /etc/sysctl.d/60-mangest-cis-process.conf (randomize_va_space 2, ptrace_scope 1, suid_dumpable 0), a limit of no core dumps for everyone, and tells systemd's core dump handler to keep none. Then it makes the kernel use the values and checks them.
+  A stricter ptrace scope (2 or 3) is kept.
+  On Ubuntu the crash reporter (apport) sets suid_dumpable back to 2 each time it starts, so by default this task switches it off. Choose leave to keep it; the value then does not hold.
+  A dry run lists each value that would change and changes nothing.
+  Programs that crash leave no core file afterwards, which makes some crashes harder to study.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-process-hardening.yml
+changes_servers: true
+timeout_seconds: 900
+fields:
+  - variable: crash_reporter
+    label: Crash reporter (Ubuntu)
+    kind: choice
+    choices: ["off", leave]
+    default: "off"
+    help: off stops apport and keeps it from starting. leave keeps it, and it then sets suid_dumpable back to 2. Nothing happens where apport is not installed.

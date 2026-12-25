@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TestResult xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_org.ssgproject.content_testresult_cis">
+  <profile idref="xccdf_org.ssgproject.content_profile_cis_level1_server"/>
+  <rule-result idref="xccdf_org.ssgproject.content_rule_sshd_disable_root_login">
+    <result>pass</result>
+  </rule-result>
+</TestResult>

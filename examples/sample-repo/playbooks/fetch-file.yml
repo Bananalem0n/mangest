@@ -1,0 +1,16 @@
+- name: Fetch a file
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Check that source_path was given
+      ansible.builtin.assert:
+        that:
+          - source_path is defined
+          - source_path | length > 0
+        fail_msg: "This task needs the argument source_path: the full path of the file to fetch."
+
+    - name: Fetch the file into the run's artifacts folder
+      ansible.builtin.fetch:
+        src: "{{ source_path }}"
+        dest: "{{ mangest_artifacts_dir }}/"
+        flat: true

@@ -1,0 +1,106 @@
+- name: Keep the journal under a size
+  hosts: all
+  gather_facts: true
+  vars:
+    journal_max_mb: 500
+    size_dropin: /etc/systemd/journald.conf.d/61-mangest-size.conf
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the size
+      ansible.builtin.assert:
+        that:
+          - journal_max_mb | string is match('[0-9]+$')
+          - journal_max_mb | int >= 50
+          - journal_max_mb | int <= 100000
+        fail_msg: "The size must be a whole number of MB from 50 to 100000, not {{ journal_max_mb }}."
+        quiet: true
+
+    # Only reads, so it runs in a dry run too.
+    - name: Read how much room the journal takes
+      become: true
+      ansible.builtin.command:
+        argv: [journalctl, --disk-usage]
+      environment:
+        LC_ALL: C
+      check_mode: false
+      changed_when: false
+      register: usage
+
+    - name: Weigh the journal's size
+      tags: [judge]
+      vars:
+        # "Archived and active journals take up 1.2G in the file system."
+        found: "{{ usage.stdout | regex_search('take up (?P<n>[0-9.]+)(?P<u>[BKMGT])', '\\g<n>', '\\g<u>') | default(['0', 'B'], true) }}"
+        per_unit: {B: 0.00000095367, K: 0.0009765625, M: 1, G: 1024, T: 1048576}
+      ansible.builtin.set_fact:
+        journal_mb: "{{ (found[0] | float * per_unit[found[1]]) | round(1) }}"
+        over: "{{ found[0] | float * per_unit[found[1]] > journal_max_mb | int }}"
+
+    - name: Say what a real run would do
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('The journal takes ' ~ journal_mb ~ ' MB; a real run trims it to under ' ~ journal_max_mb ~ ' MB.') if over | bool
+             else ('The journal takes ' ~ journal_mb ~ ' MB, under ' ~ journal_max_mb ~ ' MB.') }}
+      changed_when: over | bool
+      when: ansible_check_mode
+
+    - name: Make the folder for journald's extra settings
+      become: true
+      ansible.builtin.file:
+        path: "{{ size_dropin | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Keep the journal under the size from now on
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ size_dropin }}"
+        content: |
+          # Written by mangest: the journal's largest size. Change the task, not this file.
+          [Journal]
+          SystemMaxUse={{ journal_max_mb | int }}M
+        owner: root
+        group: root
+        mode: "0644"
+      register: size_setting
+
+    - name: Make journald read its settings again
+      become: true
+      ansible.builtin.systemd_service:
+        name: systemd-journald.service
+        state: restarted
+      when: size_setting is changed and not ansible_check_mode
+
+    - name: Trim the journal now
+      become: true
+      ansible.builtin.command:
+        argv: [journalctl, "--vacuum-size={{ journal_max_mb | int }}M"]
+      changed_when: true
+      when: over | bool and not ansible_check_mode
+
+    - name: Read how much room the journal takes now
+      become: true
+      ansible.builtin.command:
+        argv: [journalctl, --disk-usage]
+      environment:
+        LC_ALL: C
+      changed_when: false
+      register: usage_after
+      when: not ansible_check_mode
+
+    - name: Say how much room it takes now
+      ansible.builtin.debug:
+        msg: "{{ usage_after.stdout }}"
+      when: not ansible_check_mode

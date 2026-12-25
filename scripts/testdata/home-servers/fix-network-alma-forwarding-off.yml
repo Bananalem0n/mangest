@@ -1,0 +1,26 @@
+# A dry run with forwarding switched off, on a server without IPv6 that
+# already has every other value: only forwarding would change.
+# playbook: cis-fix-network
+# rc: 0
+# mode: check
+# expect: net.ipv4.ip_forward from 1 to 0
+# expect: Not on this system, so left out of the check (IPv6 may be off): net.ipv6.conf.all.accept_redirects
+# expect: changed=1
+# absent: accept_redirects from
+forwarding: "off"
+before:
+  stdout_lines:
+    - net.ipv4.conf.all.send_redirects = 0
+    - net.ipv4.conf.default.send_redirects = 0
+    - net.ipv4.icmp_ignore_bogus_error_responses = 1
+    - net.ipv4.icmp_echo_ignore_broadcasts = 1
+    - net.ipv4.conf.all.accept_redirects = 0
+    - net.ipv4.conf.default.accept_redirects = 0
+    - net.ipv4.conf.all.secure_redirects = 0
+    - net.ipv4.conf.default.secure_redirects = 0
+    - net.ipv4.conf.all.accept_source_route = 0
+    - net.ipv4.conf.default.accept_source_route = 0
+    - net.ipv4.conf.all.log_martians = 1
+    - net.ipv4.conf.default.log_martians = 1
+    - net.ipv4.tcp_syncookies = 1
+    - net.ipv4.ip_forward = 1

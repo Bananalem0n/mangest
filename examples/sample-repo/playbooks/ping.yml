@@ -1,0 +1,6 @@
+- name: Check that servers answer
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ping
+      ansible.builtin.ping:

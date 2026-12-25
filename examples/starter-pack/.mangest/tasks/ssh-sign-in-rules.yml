@@ -1,0 +1,12 @@
+name: "SSH: no password sign-in, no root sign-in"
+summary: Switch off signing in to SSH with a password, and signing in as root.
+guidance: |-
+  Passwords can be guessed; keys cannot. After this, people sign in only with a key, and never directly as root.
+  Before you run it, make sure everyone who needs the server has a key that works, and keep one session open until you have signed in again with a key. Without a working key you can lock yourself out.
+  It refuses to run when mangest itself signs in as root, with a password, or without a key in its own authorized_keys file, because mangest would then lock itself out.
+  It also switches off keyboard sign-in, which some two-step sign-in setups use.
+  The rules are written at the top of /etc/ssh/sshd_config, so they win over anything later in the settings. SSH checks the file before it is saved, and a copy of the old one is kept.
+  Needs a server user that may use sudo.
+playbook: playbooks/ssh-sign-in-rules.yml
+changes_servers: true
+timeout_seconds: 600

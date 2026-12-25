@@ -1,0 +1,133 @@
+- name: Tighten the rights on system files as CIS Level 1 asks
+  hosts: all
+  gather_facts: true
+  vars:
+    # The rights to take away so that a file has at most the rights named.
+    # Rights are only ever taken away, never added, so a stricter file stays as it is.
+    take_away:
+      "0000": a-rwxst
+      "0600": u-xs,g-rwxs,o-rwxt
+      "0640": u-xs,g-wxs,o-rwxt
+      "0644": u-xs,g-wxs,o-wxt
+      "0700": u-s,g-rwxs,o-rwxt
+    too_open:
+      "0000": [rusr, wusr, xusr, rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0600": [xusr, rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0640": [xusr, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0644": [xusr, wgrp, xgrp, woth, xoth, isuid, isgid]
+      "0700": [rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+    # Missing files are left missing: an empty cron.allow would shut everyone but root out of cron.
+    common_files:
+      - {path: /etc/passwd, most: "0644", groups: [root]}
+      - {path: /etc/passwd-, most: "0644", groups: [root]}
+      - {path: /etc/group, most: "0644", groups: [root]}
+      - {path: /etc/group-, most: "0644", groups: [root]}
+      - {path: /etc/shells, most: "0644", groups: [root]}
+      - {path: /etc/security/opasswd, most: "0600", groups: [root]}
+      - {path: /etc/security/opasswd.old, most: "0600", groups: [root]}
+      - {path: /etc/crontab, most: "0600", groups: [root]}
+      - {path: /etc/cron.hourly, most: "0700", groups: [root]}
+      - {path: /etc/cron.daily, most: "0700", groups: [root]}
+      - {path: /etc/cron.weekly, most: "0700", groups: [root]}
+      - {path: /etc/cron.monthly, most: "0700", groups: [root]}
+      - {path: /etc/cron.d, most: "0700", groups: [root]}
+      - {path: /etc/cron.allow, most: "0640", groups: [root, crontab]}
+      - {path: /etc/cron.deny, most: "0640", groups: [root, crontab]}
+      - {path: /etc/at.allow, most: "0640", groups: [root, daemon]}
+      - {path: /etc/at.deny, most: "0640", groups: [root, daemon]}
+    family_files:
+      ubuntu:
+        - {path: /etc/shadow, most: "0640", groups: [root, shadow]}
+        - {path: /etc/shadow-, most: "0640", groups: [root, shadow]}
+        - {path: /etc/gshadow, most: "0640", groups: [root, shadow]}
+        - {path: /etc/gshadow-, most: "0640", groups: [root, shadow]}
+        - {path: /boot/grub/grub.cfg, most: "0600", groups: [root]}
+      alma:
+        - {path: /etc/shadow, most: "0000", groups: [root]}
+        - {path: /etc/shadow-, most: "0000", groups: [root]}
+        - {path: /etc/gshadow, most: "0000", groups: [root]}
+        - {path: /etc/gshadow-, most: "0000", groups: [root]}
+        - {path: /boot/grub2/grub.cfg, most: "0600", groups: [root]}
+        - {path: /boot/grub2/grubenv, most: "0600", groups: [root]}
+        - {path: /boot/grub2/user.cfg, most: "0600", groups: [root]}
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Note the files of this system
+      ansible.builtin.set_fact:
+        rules: "{{ common_files + family_files['ubuntu' if ansible_facts['distribution'] == 'Ubuntu' else 'alma'] }}"
+
+    # Every step until the change only reads, so they all run in a dry run too.
+    - name: Look at the files
+      become: true
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop: "{{ rules }}"
+      loop_control:
+        label: "{{ item.path }}"
+      register: file_stats
+
+    - name: Find the SSH settings files and host keys
+      become: true
+      ansible.builtin.find:
+        paths: [/etc/ssh, /etc/ssh/sshd_config.d]
+        patterns: [sshd_config, "*.conf", "ssh_host_*_key", "ssh_host_*_key.pub"]
+      register: ssh_files
+
+    - name: Weigh what would change
+      tags: [judge]
+      ansible.builtin.set_fact:
+        targets: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for r in file_stats.results if r.stat.exists -%}
+          {%- set ns.out = ns.out + [{'path': r.item.path, 'most': r.item.most, 'groups': r.item.groups, 'stat': r.stat}] -%}
+          {%- endfor -%}
+          {%- for f in ssh_files.files -%}
+          {%- set name = f.path | basename -%}
+          {%- if name.endswith('.pub') -%}{%- set most, groups = '0644', ['root'] -%}
+          {%- elif name.startswith('ssh_host_') and f.gr_name == 'ssh_keys' -%}{%- set most, groups = '0640', ['ssh_keys'] -%}
+          {%- else -%}{%- set most, groups = '0600', ['root'] -%}
+          {%- endif -%}
+          {%- set ns.out = ns.out + [{'path': f.path, 'most': most, 'groups': groups, 'stat': f}] -%}
+          {%- endfor -%}
+          {%- set ns2 = namespace(out=[]) -%}
+          {%- for t in ns.out -%}
+          {%- set group = '' if t.stat.gr_name in t.groups else t.groups[0] -%}
+          {%- set open = too_open[t.most] | map('extract', t.stat) | select | list | length > 0 -%}
+          {%- set ns2.out = ns2.out + [{'path': t.path, 'state': 'directory' if t.stat.isdir | default(false) else 'file',
+               'mode': take_away[t.most], 'group': group, 'most': t.most,
+               'differs': open or t.stat.pw_name != 'root' or group != '',
+               'now': t.stat.mode ~ ' ' ~ t.stat.pw_name ~ ':' ~ t.stat.gr_name}] -%}
+          {%- endfor -%}
+          {{ ns2.out }}
+
+    - name: Say what a real run would change
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for t in targets if t.differs -%}
+          {%- set ns.lines = ns.lines + [t.path ~ ' is ' ~ t.now ~ ': a real run makes it ' ~ t.most ~ ' or tighter, owned by root' ~ ((':' ~ t.group) if t.group else '')] -%}
+          {%- endfor -%}
+          {{ ns.lines or ['Every file already has the rights it should.'] }}
+      when: ansible_check_mode
+
+    - name: Take away the rights that are too open
+      become: true
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: "{{ item.state }}"
+        mode: "{{ item.mode }}"
+        owner: root
+        group: "{{ item.group or omit }}"
+      loop: "{{ targets }}"
+      loop_control:
+        label: "{{ item.path }}"

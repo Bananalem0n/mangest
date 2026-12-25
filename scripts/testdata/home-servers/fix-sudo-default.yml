@@ -1,0 +1,6 @@
+# Nothing set elsewhere, or only looser or "never" (-1): 5 minutes.
+# playbook: cis-fix-sudo
+# rc: 0
+# expect: sudo asks for the password again after 5 minutes.
+other_timeouts:
+  stdout_lines: ["Defaults timestamp_timeout=-1", "Defaults timestamp_timeout=15"]

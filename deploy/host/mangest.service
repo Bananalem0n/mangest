@@ -1,0 +1,33 @@
+[Unit]
+Description=mangest
+# When the listen address is not there yet, such as a VPN's before the VPN is
+# up, the bind fails and Restart= tries again.
+Wants=network-online.target
+After=network-online.target
+# Enabled by install.sh before the binary is there; with no binary yet a start
+# is skipped, not failed.
+ConditionPathExists=/opt/mangest/bin/mangest
+
+[Service]
+Type=simple
+User=mangest
+Group=mangest
+EnvironmentFile=/etc/mangest/env
+# --allow-remote is required by mangest for any address that is not
+# loopback, and it forces sign-in on every request.
+ExecStart=/opt/mangest/bin/mangest --listen ${MANGEST_LISTEN} --data /var/lib/mangest/data --allow-remote
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+# Hardening that still lets mangest run git, Ansible and ssh. The whole
+# home is writable, not only the data folder: Ansible keeps ~/.ansible/tmp
+# and its ssh control sockets there.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/mangest
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+# Two units failed; one line carries the bullet older systemd prints.
+# playbook: failed-services
+# rc: 2
+# expect: NOT MET: no service has failed: 2 have: web-app.service, mangest-backup.service [failed-services]
+# expect: 2 services failed on localhost: web-app.service, mangest-backup.service.
+failed_units:
+  stdout_lines:
+    - "web-app.service      loaded failed failed Example web app"
+    - "● mangest-backup.service loaded failed failed mangest nightly backup"

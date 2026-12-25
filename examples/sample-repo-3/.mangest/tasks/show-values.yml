@@ -1,0 +1,21 @@
+name: Show the values
+summary: Write the values of the form into a file for each server.
+guidance: Use it to see what a task run sends to the playbook.
+playbook: playbooks/show-values.yml
+changes_servers: false
+timeout_seconds: 600
+fields:
+  - variable: message
+    label: Message
+    kind: text
+    required: true
+    help: Any text. It is written as it is.
+  - variable: lines
+    label: How many lines
+    kind: number
+    default: 500
+  - variable: level
+    label: Level
+    kind: choice
+    choices: [info, debug]
+    default: info

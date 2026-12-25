@@ -1,0 +1,29 @@
+# A real run's last check, on a server where someone made SSH stricter than
+# the benchmark (MaxAuthTries 3, LoginGraceTime 30) and has no banner file:
+# those are kept, no Banner is written, and SSH uses every setting.
+# playbook: cis-fix-ssh
+# rc: 0
+# expect: Ciphers: aes256-gcm@openssh.com
+# absent: does not use every setting
+banner_file:
+  stat: {exists: false}
+before:
+  rc: 0
+  stdout_lines: [maxauthtries 3, logingracetime 30, clientaliveinterval 300, clientalivecountmax 1, maxsessions 4, maxstartups 5:20:30, loglevel VERBOSE]
+after:
+  stdout_lines:
+    - maxauthtries 3
+    - logingracetime 30
+    - clientaliveinterval 300
+    - clientalivecountmax 1
+    - maxsessions 4
+    - maxstartups 5:20:30
+    - loglevel VERBOSE
+    - permitemptypasswords no
+    - hostbasedauthentication no
+    - ignorerhosts yes
+    - permituserenvironment no
+    - usepam yes
+    - x11forwarding no
+    - banner none
+    - ciphers aes256-gcm@openssh.com

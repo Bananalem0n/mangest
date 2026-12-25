@@ -1,0 +1,147 @@
+- name: Check the firewall against CIS Level 1
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Note the system
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+
+    # Every step below only reads, so they all run in a dry run too.
+    - name: Read the firewall
+      become: true
+      block:
+        - name: Read which firewall services run
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=Id, --property=ActiveState, ufw.service, firewalld.service, nftables.service, iptables.service]
+          check_mode: false
+          changed_when: false
+          register: firewall_units
+
+        - name: Read ufw's state and rules
+          ansible.builtin.command:
+            argv: [ufw, status, verbose]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: ufw_status
+          when: ubuntu | bool
+
+        - name: Read firewalld's default zone
+          ansible.builtin.command:
+            argv: [firewall-cmd, --list-all]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: firewalld_zone
+          when: not ubuntu | bool
+
+        - name: Read the rules the kernel holds
+          ansible.builtin.command:
+            argv: [nft, list, ruleset]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: ruleset
+
+    - name: Weigh the firewall
+      tags: [judge]
+      vars:
+        # systemctl prints Id= first for each unit, so a line holds the state of the last Id above it.
+        active_units: |-
+          {%- set ns = namespace(id='', out=[]) -%}
+          {%- for line in firewall_units.stdout.splitlines() -%}
+          {%- if line.startswith('Id=') -%}{%- set ns.id = line[3:] -%}
+          {%- elif line == 'ActiveState=active' -%}{%- set ns.out = ns.out + [ns.id] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+        ufw_on: "{{ ubuntu | bool and ufw_status.stdout | default('') is search('(?m)^Status: active') }}"
+        firewalld_on: "{{ 'firewalld.service' in active_units }}"
+        rules: "{{ ruleset.stdout | default('') }}"
+        nft_drops: "{{ rules is search('hook input[^;]*;\\s*policy drop') }}"
+        nftables_on: "{{ 'nftables.service' in active_units and nft_drops | bool }}"
+        tools: >-
+          {{ (['ufw'] if ufw_on | bool else []) + (['firewalld'] if firewalld_on | bool else [])
+             + (['nftables'] if 'nftables.service' in active_units else []) + (['iptables'] if 'iptables.service' in active_units else []) }}
+        fw_on: "{{ ufw_on | bool or firewalld_on | bool or nftables_on | bool }}"
+        ufw_default: "{{ ufw_status.stdout | default('') | regex_search('(?m)^Default: (?P<d>\\S+) \\(incoming\\)', '\\g<d>') | default(['unknown'], true) | first }}"
+        zone_target: "{{ firewalld_zone.stdout | default('') | regex_search('(?m)^\\s*target: (?P<t>\\S+)', '\\g<t>') | default(['unknown'], true) | first }}"
+        default_deny: >-
+          {{ (ufw_on | bool and ufw_default in ['deny', 'reject'])
+             or (firewalld_on | bool and zone_target not in ['ACCEPT', 'unknown'])
+             or nftables_on | bool }}
+        lo_accept: "{{ rules is search('iif(name)?\\s+\"?lo\"?\\s+(counter packets \\d+ bytes \\d+\\s+)?accept') }}"
+        lo_spoof: "{{ rules is search('ip saddr 127\\.0\\.0\\.0/8\\s.*(drop|reject)') }}"
+      ansible.builtin.set_fact:
+        checks:
+          - id: fw-on
+            state: "{{ 'met' if fw_on | bool else 'not met' }}"
+            text: >-
+              A firewall is on{{ (': ' ~ tools | join(', ')) if fw_on | bool
+              else (': none is. ufw is ' ~ ('active' if ufw_on | bool else 'off') if ubuntu | bool else ': none is. firewalld is off') }}
+          - id: fw-single
+            state: "{{ 'met' if tools | length <= 1 else 'not met' }}"
+            text: "Only one firewall tool is in use{{ (': ' ~ tools | join(' and ') ~ ' both are') if tools | length > 1 else '' }}"
+          - id: fw-default-deny
+            state: "{{ ('met' if default_deny | bool else 'not met') if fw_on | bool else 'not checked' }}"
+            text: >-
+              {{ ('Traffic that no rule allows is refused: '
+                  ~ ('ufw says ' ~ ufw_default ~ ' (incoming)' if ufw_on | bool
+                     else ('the firewalld zone target is ' ~ zone_target if firewalld_on | bool else 'the nftables input chain drops by default')))
+                 if fw_on | bool else 'Traffic that no rule allows is refused: no firewall is on' }}
+          - id: fw-loopback
+            state: "{{ ('met' if lo_accept | bool and lo_spoof | bool else 'not met') if fw_on | bool and ruleset.rc | default(1) == 0 else 'not checked' }}"
+            text: >-
+              {{ 'Loopback traffic is allowed and 127.0.0.0/8 from elsewhere is dropped'
+                 ~ (': no firewall is on' if not fw_on | bool else (': nft could not read the rules' if ruleset.rc | default(1) != 0
+                    else ('' if lo_accept | bool and lo_spoof | bool
+                          else ': ' ~ ([] if lo_accept | bool else ['no rule allows lo']) | union([] if lo_spoof | bool else ['no rule drops 127.0.0.0/8']) | join(', ')))) }}
+          - id: fw-ports
+            state: not checked
+            text: "A rule for each open port: compare the rules with what listens (see \"CIS check: services\")"
+          - id: fw-outbound
+            state: not checked
+            text: "Rules for outgoing traffic: site policy, decide by hand"
+
+    - name: Put the findings in one list
+      tags: [judge]
+      vars:
+        accepted: "{{ (cis_accepted | default({})).keys() | list }}"
+      ansible.builtin.set_fact:
+        not_met: "{{ checks | selectattr('state', 'equalto', 'not met') | rejectattr('id', 'in', accepted) | list }}"
+        report: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for c in checks if c.state == 'met' -%}{%- set ns.lines = ns.lines + ['met: ' ~ c.text] -%}{%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id in accepted -%}
+          {%- set ns.lines = ns.lines + ['met, accepted difference on this server: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id not in accepted -%}
+          {%- set ns.lines = ns.lines + ['NOT MET: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not checked' -%}{%- set ns.lines = ns.lines + ['not checked: ' ~ c.text] -%}{%- endfor -%}
+          {{ ns.lines }}
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ report }}"
+
+    - name: Fail when something is not met
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ not_met | length }} of the checks are not met on {{ inventory_hostname }}:
+          {{ not_met | map(attribute='id') | unique | join(', ') }}. The list above says what was found.
+      when: not_met | length > 0

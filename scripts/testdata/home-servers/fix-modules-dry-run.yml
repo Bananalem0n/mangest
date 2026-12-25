@@ -1,0 +1,13 @@
+# A dry run with USB drives switched off too: usb-storage and sctp are
+# loaded (the kernel calls the first usb_storage).
+# playbook: cis-fix-modules
+# rc: 0
+# mode: check
+# expect: These modules are loaded and would be unloaded: usb_storage, sctp
+# expect: changed=1
+usb_storage: true
+proc_modules:
+  stdout_lines:
+    - "usb_storage 86016 1 uas, Live 0x0000000000000000"
+    - "sctp 450560 2 - Live 0x0000000000000000"
+    - "xfs 2048000 2 - Live 0x0000000000000000"

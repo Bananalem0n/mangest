@@ -1,0 +1,53 @@
+- name: Restart if an update needs it
+  hosts: all
+  gather_facts: true
+  serial: 1
+  tasks:
+    - name: Check that this server runs Debian, Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['os_family'] == 'Debian' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Debian, Ubuntu and RHEL-family servers (8 or later).
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Look for the restart flag the package manager leaves
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_flag
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # Only reads the package database, so it may run in a dry run too.
+    - name: Ask the package manager whether a restart is needed
+      ansible.builtin.command:
+        argv: [dnf, needs-restarting, --reboothint]
+      environment:
+        LC_ALL: C
+      check_mode: false
+      changed_when: false
+      register: needs_restarting
+      # rc 1 also means "no such command" when the plugin is missing; the text tells them apart.
+      failed_when: >-
+        needs_restarting.rc not in [0, 1] or
+        (needs_restarting.rc == 1 and 'Reboot is required' not in needs_restarting.stdout)
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Note whether a restart is needed
+      ansible.builtin.set_fact:
+        restart_needed: >-
+          {{ reboot_flag.stat.exists if ansible_facts['os_family'] == 'Debian' else needs_restarting.rc == 1 }}
+
+    - name: Say what was found
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname ~ (' needs a restart.' if restart_needed | bool
+             else ' does not need a restart. Nothing was done.') }}
+
+    - name: Restart the server and wait for it to come back
+      become: true
+      ansible.builtin.reboot:
+        msg: Restart started by mangest after updates
+        reboot_timeout: 900
+      when: restart_needed | bool

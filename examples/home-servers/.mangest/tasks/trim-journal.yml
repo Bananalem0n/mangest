@@ -1,0 +1,16 @@
+name: Keep the journal under a size
+summary: Trim the systemd journal to a size now, and keep it under that size from then on.
+guidance: |-
+  It writes SystemMaxUse to /etc/systemd/journald.conf.d/61-mangest-size.conf, restarts journald, which keeps its entries, and deletes the oldest journal files until the journal fits.
+  A dry run says how much room the journal takes and whether a real run would trim it.
+  The oldest entries are gone after a trim. Copy them off the server first if you need them.
+  Needs a server user that may use sudo.
+playbook: playbooks/trim-journal.yml
+changes_servers: true
+timeout_seconds: 900
+fields:
+  - variable: journal_max_mb
+    label: Largest size in MB
+    kind: number
+    default: 500
+    help: A whole number of megabytes from 50 to 100000. The journal is trimmed to this size and kept under it.

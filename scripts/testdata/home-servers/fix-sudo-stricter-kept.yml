@@ -1,0 +1,6 @@
+# Someone set a re-ask time of 2 minutes elsewhere: it is kept.
+# playbook: cis-fix-sudo
+# rc: 0
+# expect: sudo asks for the password again after 2 minutes.
+other_timeouts:
+  stdout_lines: ["Defaults timestamp_timeout=2", "Defaults:admin timestamp_timeout = 30"]

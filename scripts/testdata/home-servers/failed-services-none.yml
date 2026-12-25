@@ -1,0 +1,7 @@
+# Nothing failed.
+# playbook: failed-services
+# rc: 0
+# expect: met: no service has failed
+# absent: NOT MET
+failed_units:
+  stdout_lines: []

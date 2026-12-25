@@ -1,0 +1,11 @@
+name: Restart if an update needs it
+summary: Restart each server whose updates need a restart, one server at a time. Servers that do not need one are left alone.
+guidance: |-
+  Each server says whether it needs a restart. Only those that do are restarted, one at a time, and the next waits until the last one is back.
+  A dry run says which servers would restart and restarts none.
+  Pick a quiet time: whatever runs on a server stops while it restarts, usually for a minute or two.
+  On RHEL-family systems it asks dnf, which needs the dnf-plugins-core package (installed by default on servers).
+  Needs a server user that may use sudo.
+playbook: playbooks/restart-if-needed.yml
+changes_servers: true
+timeout_seconds: 7200

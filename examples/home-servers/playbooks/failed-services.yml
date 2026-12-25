@@ -1,0 +1,43 @@
+- name: Report the services that failed
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    # Only reads systemd's state, so it runs in a dry run too.
+    - name: Read the units that failed
+      ansible.builtin.command:
+        argv: [systemctl, list-units, --state=failed, --all, --no-legend, --plain, --no-pager]
+      environment:
+        LC_ALL: C
+      check_mode: false
+      changed_when: false
+      register: failed_units
+
+    - name: Weigh what failed
+      tags: [judge]
+      ansible.builtin.set_fact:
+        failed_names: "{{ failed_units.stdout_lines | map('regex_replace', '^\\W+', '') | select | map('split') | map('first') | list }}"
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg:
+          - "{{ ('NOT MET: no service has failed: ' ~ failed_names | length ~ ' have: ' ~ failed_names | join(', ') ~ ' [failed-services]') if failed_names else 'met: no service has failed' }}"
+          - "not checked: services that stopped on purpose, and services of single users"
+
+    - name: Fail when a service failed
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ failed_names | length }} services failed on {{ inventory_hostname }}: {{ failed_names | join(', ') }}.
+          Read each one's log with journalctl -u and the name.
+      when: failed_names | length > 0

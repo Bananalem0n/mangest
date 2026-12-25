@@ -1,0 +1,43 @@
+# A RHEL-family server after the journald and AIDE fixes: persistent
+# journal, no rsyslog, AIDE with a database and a cron entry.
+# playbook: cis-check-logs
+# rc: 0
+# expect: met: journald keeps the journal on disk: Storage is persistent
+# expect: met: journald hands its entries to rsyslog only when rsyslog runs: ForwardToSyslog is no, rsyslog does not run
+# expect: not checked: rsyslog makes log files 0640 or tighter: $FileCreateMode is not set (0644) (rsyslog does not run)
+# expect: met: Log files under /var/log are closed to others
+# expect: met: AIDE has a database to compare with: /var/lib/aide/aide.db.gz
+# expect: met: AIDE checks the files regularly: 0 5 * * * root /usr/sbin/aide --check
+# absent: NOT MET
+installed: [aide]
+log_units:
+  stdout: |-
+    Id=systemd-journald.service
+    ActiveState=active
+    UnitFileState=static
+    Id=rsyslog.service
+    ActiveState=inactive
+    UnitFileState=
+journald_conf:
+  rc: 0
+  stdout_lines:
+    - "# /etc/systemd/journald.conf"
+    - "[Journal]"
+    - "#Storage=auto"
+    - "#ForwardToSyslog=no"
+    - "# /etc/systemd/journald.conf.d/60-mangest-cis.conf"
+    - "[Journal]"
+    - "Storage=persistent"
+    - "Compress=yes"
+journal_dir:
+  stat: {exists: true}
+rsyslog_conf:
+  stdout_lines: []
+open_logs:
+  stdout_lines: []
+aide_db:
+  results:
+    - {item: /var/lib/aide/aide.db, stat: {exists: false}}
+    - {item: /var/lib/aide/aide.db.gz, stat: {exists: true}}
+aide_runs:
+  stdout_lines: ["0 5 * * * root /usr/sbin/aide --check"]

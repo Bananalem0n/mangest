@@ -1,0 +1,22 @@
+.run-detail { min-width: 0; container: run / inline-size; }
+.run-detail .output { min-height: 0; }
+.run-detail .args { justify-content: flex-start; display: inline-flex; vertical-align: top; max-width: 100%; }
+.run-detail .args code { min-width: 0; overflow-wrap: anywhere; }
+.run-detail .facts { grid-template-columns: 108px minmax(0, 1fr); gap: 10px 12px; }
+.run-detail .facts dd { text-align: left; }
+.run-detail .run-meta > div { display: contents; }
+.run-detail .execution-facts + .notice { margin-top: 18px; }
+.run-detail details { margin-top: 12px; }
+.run-detail summary { cursor: pointer; }
+.run-detail details p { max-width: 78ch; }
+
+@container run (min-width: 700px) {
+  .run-detail .run-meta { grid-template-columns: 108px minmax(0, 1fr) 88px minmax(0, 1fr); }
+  .run-detail .run-meta .wide { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+  .run-detail .run-meta .wide dd { grid-column: 2 / -1; }
+}
+@container run (max-width: 445px) {
+  .run-detail .facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .run-detail .facts dd { margin-bottom: 8px; }
+  .run-detail .args { display: flex; }
+}

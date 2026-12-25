@@ -1,0 +1,143 @@
+# The opt-in Linux systemd isolation tests, on a throwaway GitHub
+# runner set up like a production host: mangest installed root-owned, the system
+# user mangest, its data folder, mangest-run@.service and its polkit rule
+# from deploy/host/install-runner.sh, and a synthetic canary in /etc/mangest.
+#
+# sudo is used only to set the runner up. The tests run as mangest, never
+# root, with the paths the tests hardcode: /opt/mangest-ci/bin/mangest and
+# /var/lib/mangest-ci/data. No secret is used; every canary is a dummy.
+name: Isolation
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - internal/sandbox/**
+      - internal/runs/**
+      - cmd/mangest/**
+      - deploy/host/**
+      - .github/workflows/isolation.yml
+permissions:
+  contents: read
+concurrency:
+  group: isolation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+env:
+  BIN: /opt/mangest-ci/bin/mangest
+  DATA: /var/lib/mangest-ci/data
+  TESTS: /opt/mangest-ci-tests
+  LOGS: ${{ github.workspace }}/isolation-logs
+jobs:
+  systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        # pipefail, so a test that fails is not hidden by tee.
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Check the runner has what the tests need
+        run: |
+          # The unit relies on cgroup v2; the tests on these exact paths.
+          test "$(stat -fc %T /sys/fs/cgroup)" = cgroup2fs
+          ls -l /usr/bin/systemctl /usr/bin/ansible-playbook /usr/bin/setsid
+          # Check the apt ansible the tests actually run, under their PATH:
+          # a bare ansible on the runner's PATH can be a newer pip install.
+          ansible_version="$(env -i PATH=/usr/bin:/bin /usr/bin/ansible-playbook --version | head -n 1)"
+          printf '%s\n' "$ansible_version"
+          grep -q 'core 2\.16\.' <<<"$ansible_version"
+          mkdir -p "$LOGS"
+      - name: Build
+        run: scripts/build.sh
+      - name: Compile the tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/tests"
+          go test -c -o "$RUNNER_TEMP/tests/mangest.test" ./cmd/mangest
+          go test -c -o "$RUNNER_TEMP/tests/runs.test" ./internal/runs
+          go test -c -o "$RUNNER_TEMP/tests/sandbox.test" ./internal/sandbox
+      - name: Install polkit
+        run: sudo apt-get install -y -q polkitd
+      - name: Install mangest root-owned, with its user and data folder
+        run: |
+          sudo useradd --system --user-group --home-dir /var/lib/mangest-ci --shell /usr/sbin/nologin mangest
+          # The hosted image ships /opt as root 777, and
+          # trustedFile rightly refuses a binary under a folder anyone can
+          # replace. This runner is thrown away after the job, so drop group
+          # and other write on /opt itself only, never recursively.
+          sudo chmod go-w /opt
+          sudo install -d -o root -g root -m 0755 /opt/mangest-ci /opt/mangest-ci/bin "$TESTS"
+          sudo install -o root -g root -m 0755 bin/mangest "$BIN"
+          sudo install -o root -g root -m 0755 "$RUNNER_TEMP"/tests/*.test "$TESTS"/
+          # The runs suite reads ../../examples/sample-repo from its package
+          # folder, so it runs in $TESTS/internal/runs beside a root-owned,
+          # world-readable copy that mangest can read but not change.
+          sudo install -d -o root -g root -m 0755 "$TESTS/examples" "$TESTS/internal" "$TESTS/internal/runs"
+          sudo cp -R examples/sample-repo "$TESTS/examples/"
+          sudo chown -R root:root "$TESTS/examples/sample-repo"
+          sudo chmod -R u=rwX,go=rX "$TESTS/examples/sample-repo"
+          # Fail here, not in the tests, if the copy is empty, not all root's,
+          # or has a file mangest cannot read.
+          test -n "$(sudo find "$TESTS/examples/sample-repo" -type f -print -quit)"
+          test -z "$(sudo find "$TESTS/examples/sample-repo" ! -user root -print -quit)"
+          test -z "$(sudo -u mangest find "$TESTS/examples/sample-repo" -type f ! -readable -print -quit)"
+          sudo install -d -o mangest -g mangest -m 0750 /var/lib/mangest-ci
+          sudo install -d -o mangest -g mangest -m 0700 "$DATA" "$DATA/runs" /var/lib/mangest-ci/tmp
+          # The detection test trusts the binary only if no parent folder
+          # can be replaced by anyone but root.
+          for p in "$BIN" /opt/mangest-ci/bin /opt/mangest-ci /opt /; do stat -c '%U %a %n' "$p"; done
+      - name: Install the runner unit and polkit rule
+        run: |
+          # install-runner.sh hardcodes the production paths; point a copy at
+          # these, the way deploy/host/test-runner.sh does.
+          sed -e "s|^BIN=.*|BIN=$BIN|" -e "s|^DATA=.*|DATA=$DATA|" \
+            deploy/host/install-runner.sh >"$RUNNER_TEMP/install-runner.sh"
+          grep -qxF "BIN=$BIN" "$RUNNER_TEMP/install-runner.sh"
+          grep -qxF "DATA=$DATA" "$RUNNER_TEMP/install-runner.sh"
+          sudo bash "$RUNNER_TEMP/install-runner.sh"
+          id mangest
+          systemctl --no-pager cat mangest-run@.service | tee "$LOGS/mangest-run@.service"
+      - name: Plant the synthetic canary
+        run: |
+          # Readable by mangest, so the off control shows a leak; the unit
+          # must hide it.
+          sudo install -d -o root -g root -m 0755 /etc/mangest
+          head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n' | sudo tee /etc/mangest/ci-canary-33 >/dev/null
+          sudo chown root:mangest /etc/mangest/ci-canary-33
+          sudo chmod 0640 /etc/mangest/ci-canary-33
+      # Each package runs alone, as mangest with a clean environment: the
+      # runs suite wipes DATA, which the sandbox read test must not share.
+      # A failed package does not stop the next; a failed setup does.
+      - name: "cmd/mangest: TestIsolationProductionDetection"
+        id: detection
+        working-directory: /opt/mangest-ci-tests
+        run: |
+          sudo -u mangest env -i PATH=/usr/bin:/bin HOME=/var/lib/mangest-ci TMPDIR=/var/lib/mangest-ci/tmp \
+            MANGEST_TEST_RUNNER=systemd MANGEST_TEST_DATA="$DATA" \
+            ./mangest.test -test.run '^TestIsolationProductionDetection$' -test.v -test.timeout=15m 2>&1 | tee "$LOGS/detection.log"
+      - name: "internal/runs: TestIsolation"
+        if: ${{ !cancelled() && steps.detection.outcome != 'skipped' }}
+        # The package folder, so ../../examples/sample-repo resolves.
+        working-directory: /opt/mangest-ci-tests/internal/runs
+        run: |
+          sudo -u mangest env -i PATH=/usr/bin:/bin HOME=/var/lib/mangest-ci TMPDIR=/var/lib/mangest-ci/tmp \
+            MANGEST_TEST_RUNNER=systemd MANGEST_TEST_DATA="$DATA" \
+            "$TESTS/runs.test" -test.run '^TestIsolation' -test.v -test.timeout=15m 2>&1 | tee "$LOGS/runs.log"
+      - name: "internal/sandbox: TestIsolationReadVarsPlugin, TestIsolationConcurrentReceipts"
+        if: ${{ !cancelled() && steps.detection.outcome != 'skipped' }}
+        working-directory: /opt/mangest-ci-tests
+        run: |
+          sudo -u mangest env -i PATH=/usr/bin:/bin HOME=/var/lib/mangest-ci TMPDIR=/var/lib/mangest-ci/tmp \
+            MANGEST_TEST_RUNNER=systemd MANGEST_TEST_DATA="$DATA" \
+            ./sandbox.test -test.run '^(TestIsolationReadVarsPlugin|TestIsolationConcurrentReceipts)$' -test.v -test.timeout=15m 2>&1 | tee "$LOGS/sandbox.log"
+      - name: Collect the journal
+        if: ${{ always() }}
+        run: |
+          mkdir -p "$LOGS"
+          sudo journalctl --no-pager -u 'mangest-run@*' -u polkit >"$LOGS/journal.log" 2>&1 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: isolation-logs
+          path: isolation-logs
+          if-no-files-found: warn

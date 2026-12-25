@@ -1,0 +1,46 @@
+- name: Write sign-in warnings that tell nothing about the system
+  hosts: all
+  gather_facts: true
+  vars:
+    banner_text: Authorized use only. Activity on this server may be monitored and reported.
+    banner_files: [/etc/issue, /etc/issue.net, /etc/motd]
+    backslash: '\'
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Note the system's name
+      ansible.builtin.set_fact:
+        os_id: "{{ ansible_facts['distribution'] | lower }}"
+
+    # A backslash would let getty print the system's details (\m, \r, \s, \v) on the console.
+    - name: Check the warning text
+      tags: [judge]
+      ansible.builtin.assert:
+        that:
+          - banner_text | string | trim | length > 0
+          - banner_text | string | length <= 500
+          - backslash not in banner_text | string
+          - banner_text | string is not search(os_id, ignorecase=true)
+          - banner_text | string is not search('[\x00-\x1f\x7f]')
+        fail_msg: >-
+          The warning must be one line of 1 to 500 characters, without a backslash, control characters
+          or the system's name ({{ os_id }}), since the benchmark asks that it tells nothing about the system.
+        quiet: true
+
+    - name: Write the warning shown before and after signing in
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "{{ banner_text | string | trim }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ banner_files }}"

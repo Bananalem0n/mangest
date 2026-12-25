@@ -1,0 +1,19 @@
+[Unit]
+Description=mangest nightly backup of its data folder
+After=mangest.service
+
+[Service]
+Type=oneshot
+User=mangest
+Group=mangest
+ExecStart=/usr/local/sbin/mangest-backup
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The data folder is writable because SQLite needs to write its -shm file
+# even to read a database in WAL mode.
+ReadWritePaths=/var/lib/mangest/data /var/backups/mangest
+PrivateTmp=yes
+ProtectHome=yes

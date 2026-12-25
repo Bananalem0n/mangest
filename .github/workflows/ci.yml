@@ -1,0 +1,25 @@
+# On every pull request to main: the fast check, then the build.
+name: CI
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # All history and tags: the frozen-file checks compare with the
+          # slice-1-frozen and slice-2-frozen tags.
+          fetch-depth: 0
+      - uses: ./.github/actions/setup
+      - name: Fast check
+        run: scripts/check-alpha.sh --fast
+      - name: Build
+        run: scripts/build.sh

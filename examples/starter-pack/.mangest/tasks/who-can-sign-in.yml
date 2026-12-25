@@ -1,0 +1,10 @@
+name: Who can sign in
+summary: List the accounts that can sign in to each server, which have SSH keys, who may use sudo, and how SSH is set. Changes nothing.
+guidance: |-
+  Use it to check that only the right people can get in, for example after someone leaves.
+  It lists accounts with a login shell, which of them have SSH keys, the members of the sudo, wheel and admin groups, and the SSH settings for passwords, root and allowed users.
+  It reads the accounts the system knows; it does not read rules written in the sudoers files.
+  Needs a server user that may use sudo, to look into other people's home folders.
+playbook: playbooks/who-can-sign-in.yml
+changes_servers: false
+timeout_seconds: 600

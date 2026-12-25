@@ -1,0 +1,5 @@
+# The default warning passes the check.
+# playbook: cis-fix-banners
+# rc: 0
+# absent: The warning must be
+os_id: ubuntu

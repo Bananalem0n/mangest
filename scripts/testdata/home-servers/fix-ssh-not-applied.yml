@@ -1,0 +1,26 @@
+# A real run's last check when something else still wins: X11Forwarding
+# stays yes, so the run fails and says which setting.
+# playbook: cis-fix-ssh
+# rc: 2
+# expect: SSH on localhost does not use every setting: X11Forwarding is yes, not no. Look at /etc/ssh/sshd_config.
+banner_file:
+  stat: {exists: true}
+before:
+  rc: 1
+  stdout_lines: []
+after:
+  stdout_lines:
+    - maxauthtries 4
+    - logingracetime 60
+    - clientaliveinterval 15
+    - clientalivecountmax 3
+    - maxsessions 10
+    - maxstartups 10:30:60
+    - loglevel VERBOSE
+    - permitemptypasswords no
+    - hostbasedauthentication no
+    - ignorerhosts yes
+    - permituserenvironment no
+    - usepam yes
+    - x11forwarding yes
+    - banner /etc/issue.net

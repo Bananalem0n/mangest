@@ -1,0 +1,82 @@
+- name: Tighten how sudo runs
+  hosts: all
+  gather_facts: true
+  vars:
+    # No dot in the name: sudo skips files in sudoers.d whose name has one.
+    settings_file: /etc/sudoers.d/60-mangest-cis
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    # Only reads sudo's rules, so they run in a dry run too.
+    - name: Read whether sudo reads its folder of extra rules
+      become: true
+      ansible.builtin.shell: grep -E '^\s*[@#]includedir\s+/etc/sudoers\.d\s*$' /etc/sudoers || true
+      check_mode: false
+      changed_when: false
+      register: includedir
+
+    - name: Read the re-ask times set elsewhere
+      become: true
+      ansible.builtin.shell: >-
+        grep -rhsE '^[^#]*timestamp_timeout' /etc/sudoers /etc/sudoers.d/
+        --exclude={{ settings_file | basename }} || true
+      check_mode: false
+      changed_when: false
+      register: other_timeouts
+
+    - name: Refuse when sudo does not read /etc/sudoers.d
+      ansible.builtin.assert:
+        that:
+          - includedir.stdout | trim | length > 0
+        fail_msg: >-
+          /etc/sudoers on {{ inventory_hostname }} does not read /etc/sudoers.d, so a file there would do nothing.
+          Nothing was changed. Add "@includedir /etc/sudoers.d" with visudo first.
+        quiet: true
+
+    - name: Weigh the re-ask time
+      tags: [judge]
+      vars:
+        found: >-
+          {{ other_timeouts.stdout_lines | map('regex_replace', '^.*timestamp_timeout\s*=\s*(-?[0-9]+).*$', '\g<1>')
+             | select('match', '-?[0-9]+$') | map('int') | list }}
+      ansible.builtin.set_fact:
+        # 5 minutes, unless a stricter time (0 to 4) is already set elsewhere; this file must not loosen it.
+        reask_minutes: "{{ found | select('ge', 0) | select('lt', 5) | list | min if found | select('ge', 0) | select('lt', 5) | list else 5 }}"
+
+    - name: Say the re-ask time this task uses
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "sudo asks for the password again after {{ reask_minutes }} minutes. Who may use sudo, and whether it asks for a password at all, is left as it is."
+
+    # visudo checks the new file before it is put in place, so a mistake cannot break sudo.
+    - name: Write the sudo settings to their own file
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ settings_file }}"
+        content: |
+          # Written by mangest: CIS Level 1 sudo settings. Change the task, not this file.
+          # It does not change who may use sudo, nor whether sudo asks for a password.
+          Defaults use_pty
+          Defaults logfile="/var/log/sudo.log"
+          Defaults timestamp_timeout={{ reask_minutes }}
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
+
+    - name: Check that sudo still works
+      become: true
+      ansible.builtin.command:
+        argv: [id, -u]
+      changed_when: false
+      register: still_root
+      failed_when: still_root.stdout | trim != '0'
+      when: not ansible_check_mode

@@ -1,0 +1,11 @@
+name: "CIS check: services"
+summary: Check the server and client software CIS Level 1 wants absent, time sync and cron rights, and list what listens on the network. Changes nothing.
+guidance: |-
+  It lists what listens on which address first, then checks: server software the benchmark wants absent (such as avahi, cups, samba, a web server), old client tools (telnet, rsh, ftp), one time sync service with time servers set, cron on with closed files, cron.allow present, and a mail server that listens only on the server itself.
+  The run fails when something is not met, so it can be marked as a standard. It ends with one list: met, NOT MET (with an id in brackets), and not checked.
+  Some software is needed on purpose: nginx on web-1, avahi and cups for the desktop on desk-1. The inventory accepts those by their ids (cis_accepted), so they are listed as accepted differences and do not fail the check.
+  Software is reported only: no task removes it, since a desktop or a service may need it.
+  Needs a server user that may use sudo, to see which program listens on each port.
+playbook: playbooks/cis-check-services.yml
+changes_servers: false
+timeout_seconds: 900

@@ -1,0 +1,66 @@
+
+DRY RUN ************************************************************************
+
+PLAY [Demo] [CHECK MODE] *******************************************************
+
+TASK [Gathering Facts] [CHECK MODE] ********************************************
+[WARNING]: Host 'localhost' is using the discovered Python interpreter at '/opt/homebrew/bin/python3.14', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.21/reference_appendices/interpreter_discovery.html for more information.
+ok: [localhost]
+
+TASK [r : Role forced] *********************************************************
+ok: [localhost] => {
+    "msg": "role"
+}
+
+TASK [r : Role normal] [CHECK MODE] ********************************************
+ok: [localhost] => {
+    "msg": "role2"
+}
+
+TASK [Normal task] [CHECK MODE] ************************************************
+changed: [localhost]
+
+TASK [Forced task] *************************************************************
+changed: [localhost]
+
+TASK [Sneaky [CHECK MODE]] *****************************************************
+changed: [localhost]
+
+TASK [Two line
+name] ************************************************************
+changed: [localhost]
+
+TASK [Templated] [CHECK MODE] **************************************************
+changed: [localhost]
+
+TASK [Include] [CHECK MODE] ****************************************************
+included: /home/me/ops/inc.yml for localhost
+
+TASK [Included forced] *********************************************************
+ok: [localhost] => {
+    "msg": "inc"
+}
+
+TASK [Included normal] [CHECK MODE] ********************************************
+ok: [localhost] => {
+    "msg": "inc2"
+}
+
+TASK [Skipped forced] **********************************************************
+skipping: [localhost]
+
+RUNNING HANDLER [Forced handler] ***********************************************
+changed: [localhost]
+
+PLAY [Free play] [CHECK MODE] **************************************************
+
+TASK [Free forced] *************************************************************
+ok: [localhost] => {
+    "msg": "free"
+}
+
+PLAY RECAP *********************************************************************
+localhost                  : ok=13   changed=6    unreachable=0    failed=0    skipped=1    rescued=0    ignored=0   
+
+
+DRY RUN ************************************************************************

@@ -1,0 +1,10 @@
+name: Keep the clock in sync
+summary: Install chrony and keep it running, so each server's clock follows the time servers of its system.
+guidance: |-
+  Wrong clocks break sign-ins, certificates and the order of log lines. chrony keeps the clock right by asking time servers.
+  It uses the time servers the system comes with. On Debian and Ubuntu, chrony takes the place of systemd-timesyncd.
+  The run ends by showing how far each clock is off.
+  Needs a server user that may use sudo.
+playbook: playbooks/keep-clock-in-sync.yml
+changes_servers: true
+timeout_seconds: 900

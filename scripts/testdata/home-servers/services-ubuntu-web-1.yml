@@ -1,0 +1,95 @@
+# web-1-like: nginx accepted in the inventory, rsync installed but
+# masked, chrony on, cron.allow missing, telnet installed, postfix open.
+# playbook: cis-check-services
+# rc: 2
+# expect: "tcp 0.0.0.0:80 nginx"
+# expect: "udp 127.0.0.53%lo:53 systemd-resolve"
+# expect: "tcp [::]:22 sshd"
+# expect: met: avahi is not installed
+# expect: met, accepted difference on this server: a web server is not installed: nginx is, and running [server-web]
+# expect: met: an rsync server is not installed: rsync is, with its services masked and stopped
+# expect: NOT MET: a print server (cups) is not installed: cups is [server-cups]
+# expect: NOT MET: the telnet client is not installed: inetutils-telnet is [client-telnet]
+# expect: met: One time sync service runs: chrony
+# expect: met: chrony has time servers set: 1 lines
+# expect: met: chrony does not run as root: it runs as _chrony
+# expect: met: cron is on and starts at boot
+# expect: met: /etc/crontab is 0600 or tighter, owned by root:root: it is 0600 root:root
+# expect: NOT MET: /etc/cron.d is 0700 or tighter, owned by root:root: it is 0755 root:root [cron-rights]
+# expect: NOT MET: /etc/cron.allow says who may use it: there is none [cron-allow]
+# expect: NOT MET: A mail server listens only on the server itself: 0.0.0.0:25 is open [mail-local]
+# expect: not checked: Only the services you want listen
+# expect: of the checks are not met on localhost: server-cups, client-telnet, cron-rights, cron-allow, mail-local.
+# absent: /etc/at.allow
+# absent: NOT MET: a web server
+_dir: &dir {exists: true, mode: "0700", rusr: true, wusr: true, xusr: true, rgrp: false, wgrp: false, xgrp: false, roth: false, woth: false, xoth: false, isuid: false, isgid: false, pw_name: root, gr_name: root}
+ubuntu: true
+installed: [nginx, rsync, chrony, cron, cups, inetutils-telnet, postfix]
+cis_accepted:
+  server-web: nginx serves the site.
+unit_states:
+  stdout: |-
+    Id=nginx.service
+    LoadState=loaded
+    ActiveState=active
+    UnitFileState=enabled
+
+    Id=apache2.service
+    LoadState=not-found
+    ActiveState=inactive
+    UnitFileState=
+
+    Id=rsync.service
+    LoadState=masked
+    ActiveState=inactive
+    UnitFileState=masked
+
+    Id=cups.service
+    LoadState=loaded
+    ActiveState=inactive
+    UnitFileState=disabled
+
+    Id=cups.socket
+    LoadState=loaded
+    ActiveState=inactive
+    UnitFileState=disabled
+
+    Id=chrony.service
+    LoadState=loaded
+    ActiveState=active
+    UnitFileState=enabled
+
+    Id=systemd-timesyncd.service
+    LoadState=masked
+    ActiveState=inactive
+    UnitFileState=masked
+
+    Id=cron.service
+    LoadState=loaded
+    ActiveState=active
+    UnitFileState=enabled
+chrony_sources:
+  stdout_lines:
+    - "pool ntp.ubuntu.com        iburst maxsources 4"
+chrony_user:
+  stdout: "_chrony\n"
+cron_stats:
+  results:
+    - {item: {path: /etc/crontab, most: "0600", groups: [root]}, stat: {<<: *dir, mode: "0600", xusr: false}}
+    - {item: {path: /etc/cron.hourly, most: "0700", groups: [root]}, stat: *dir}
+    - {item: {path: /etc/cron.daily, most: "0700", groups: [root]}, stat: *dir}
+    - {item: {path: /etc/cron.weekly, most: "0700", groups: [root]}, stat: *dir}
+    - {item: {path: /etc/cron.monthly, most: "0700", groups: [root]}, stat: *dir}
+    - {item: {path: /etc/cron.d, most: "0700", groups: [root]}, stat: {<<: *dir, mode: "0755", rgrp: true, xgrp: true, roth: true, xoth: true}}
+    - {item: {path: /etc/cron.allow, most: "0640", groups: [root, crontab], needed: true}, stat: {exists: false}}
+    - {item: {path: /etc/cron.deny, most: "0640", groups: [root, crontab]}, stat: {exists: false}}
+    - {item: {path: /etc/at.allow, most: "0640", groups: [root, daemon], needed_with: at}, stat: {exists: false}}
+    - {item: {path: /etc/at.deny, most: "0640", groups: [root, daemon]}, stat: {exists: false}}
+listening:
+  stdout_lines:
+    - 'udp   UNCONN 0      0         127.0.0.53%lo:53         0.0.0.0:*    users:(("systemd-resolve",pid=520,fd=14))'
+    - 'udp   UNCONN 0      0               0.0.0.0:51820      0.0.0.0:*    users:(("vpnd",pid=801,fd=12))'
+    - 'tcp   LISTEN 0      511             0.0.0.0:80         0.0.0.0:*    users:(("nginx",pid=990,fd=6),("nginx",pid=989,fd=6))'
+    - 'tcp   LISTEN 0      4096          127.0.0.1:8080       0.0.0.0:*    users:(("mangest",pid=1200,fd=7))'
+    - 'tcp   LISTEN 0      100             0.0.0.0:25         0.0.0.0:*    users:(("master",pid=1300,fd=13))'
+    - 'tcp   LISTEN 0      4096               [::]:22            [::]:*    users:(("sshd",pid=1,fd=3),("systemd",pid=1,fd=60))'

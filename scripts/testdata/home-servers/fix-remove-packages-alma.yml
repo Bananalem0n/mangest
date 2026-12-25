@@ -1,0 +1,15 @@
+# A dry run on a RHEL-family server updated twice without a restart: the
+# old kernel goes, the running one stays, one unneeded library goes.
+# playbook: remove-old-packages
+# rc: 0
+# mode: check
+# expect: A real run would remove 2 packages: libfoo-1.2-3.el10.x86_64, kernel-core-6.12.0-40.el10.x86_64
+# expect: changed=1
+# absent: 6.12.0-50
+ubuntu: false
+keep_kernels: 2
+running_kernel: 6.12.0-50.el10.x86_64
+dnf_unneeded:
+  stdout_lines: [libfoo-1.2-3.el10.x86_64]
+dnf_old_kernels:
+  stdout_lines: [kernel-core-6.12.0-40.el10.x86_64, kernel-core-6.12.0-50.el10.x86_64]

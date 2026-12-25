@@ -1,0 +1,191 @@
+- name: Tighten the SSH server settings
+  hosts: all
+  # Facts are read as the user mangest signs in as, which the checks below need.
+  gather_facts: true
+  vars:
+    newline: "\n"
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    # The three guards of the starter pack's SSH task, unchanged: a mistake in
+    # the SSH settings must never lock mangest out.
+    - name: Refuse when mangest signs in as root
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['user_id'] != 'root'
+        fail_msg: >-
+          mangest signs in to {{ inventory_hostname }} as root, and this task would lock it out.
+          Give mangest a user of its own that may use sudo first.
+        quiet: true
+
+    - name: Refuse when mangest signs in with a password
+      ansible.builtin.assert:
+        that:
+          - ansible_password is not defined
+          - ansible_ssh_pass is not defined
+        fail_msg: >-
+          mangest signs in to {{ inventory_hostname }} with a password, which the SSH rules switch off.
+          Give mangest a key for this server first.
+        quiet: true
+
+    - name: Look for the keys of the user mangest signs in as
+      ansible.builtin.stat:
+        path: "{{ ansible_facts['user_dir'] }}/.ssh/authorized_keys"
+      register: own_keys
+
+    - name: Refuse when that user has no key on the server
+      ansible.builtin.assert:
+        that:
+          - own_keys.stat.exists
+          - own_keys.stat.size > 0
+        fail_msg: >-
+          {{ ansible_facts['user_id'] }} has no key in {{ ansible_facts['user_dir'] }}/.ssh/authorized_keys on {{ inventory_hostname }},
+          so it may be signing in another way. Add the key mangest uses there first.
+        quiet: true
+
+    - name: Look for the banner file
+      ansible.builtin.stat:
+        path: /etc/issue.net
+      register: banner_file
+
+    # Only reads the settings, so it runs in a dry run too. Ubuntu starts SSH
+    # on demand, and sshd -T fails until it has run once; then the plain
+    # values below are used.
+    - name: Read the settings SSH uses now
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T]
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      register: before
+
+    - name: Weigh the settings to write
+      tags: [judge]
+      vars:
+        s: "{{ dict(before.stdout_lines | default([]) | select('search', ' ') | map('split', ' ', 1)) if before.rc | default(1) == 0 else {} }}"
+        startups: "{{ (s['maxstartups'] | default('10:30:100')).split(':') + ['999', '999', '999'] }}"
+        startups_ok: "{{ startups[0] | int <= 10 and startups[1] | int <= 30 and startups[2] | int <= 60 }}"
+      ansible.builtin.set_fact:
+        # A value that is already as strict as the benchmark asks is kept, so
+        # this task never loosens a setting someone made stricter.
+        wanted: >-
+          {{ [
+               ['MaxAuthTries', s['maxauthtries'] if 1 <= s['maxauthtries'] | default('0') | int <= 4 else '4'],
+               ['LoginGraceTime', s['logingracetime'] if 1 <= s['logingracetime'] | default('0') | int <= 60 else '60'],
+               ['ClientAliveInterval', s['clientaliveinterval'] if s['clientaliveinterval'] | default('0') | int > 0 else '15'],
+               ['ClientAliveCountMax', s['clientalivecountmax'] if s['clientalivecountmax'] | default('0') | int > 0 else '3'],
+               ['MaxSessions', s['maxsessions'] if 1 <= s['maxsessions'] | default('0') | int <= 10 else '10'],
+               ['MaxStartups', s['maxstartups'] if startups_ok | bool else '10:30:60'],
+               ['LogLevel', s['loglevel'] if s['loglevel'] | default('') | upper in ['INFO', 'VERBOSE'] else 'VERBOSE'],
+               ['PermitEmptyPasswords', 'no'],
+               ['HostbasedAuthentication', 'no'],
+               ['IgnoreRhosts', 'yes'],
+               ['PermitUserEnvironment', 'no'],
+               ['UsePAM', 'yes'],
+               ['X11Forwarding', 'no']
+             ] + ([['Banner', '/etc/issue.net']] if banner_file.stat.exists else []) }}
+        to_change: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for key, value in [
+               ['MaxAuthTries', '4'], ['LoginGraceTime', '60'], ['ClientAliveInterval', '15'], ['ClientAliveCountMax', '3'],
+               ['MaxSessions', '10'], ['MaxStartups', '10:30:60'], ['LogLevel', 'VERBOSE'], ['PermitEmptyPasswords', 'no'],
+               ['HostbasedAuthentication', 'no'], ['IgnoreRhosts', 'yes'], ['PermitUserEnvironment', 'no'], ['UsePAM', 'yes'],
+               ['X11Forwarding', 'no'], ['Banner', '/etc/issue.net']] -%}
+          {%- set have = s[key | lower] | default('') -%}
+          {%- if key == 'Banner' and not banner_file.stat.exists -%}
+          {%- elif key == 'MaxAuthTries' and 1 <= have | int <= 4 -%}
+          {%- elif key == 'LoginGraceTime' and 1 <= have | int <= 60 -%}
+          {%- elif key in ['ClientAliveInterval', 'ClientAliveCountMax'] and have | int > 0 -%}
+          {%- elif key == 'MaxSessions' and 1 <= have | int <= 10 -%}
+          {%- elif key == 'MaxStartups' and startups_ok | bool -%}
+          {%- elif key == 'LogLevel' and have | upper in ['INFO', 'VERBOSE'] -%}
+          {%- elif have != value -%}
+          {%- set ns.out = ns.out + [key ~ ' from ' ~ (have or 'unknown') ~ ' to ' ~ value] -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+
+    - name: Say what a real run would change
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: >-
+          {{ (['These settings would change:'] + to_change) if to_change and before.rc | default(1) == 0
+             else (['SSH already uses every setting.'] if before.rc | default(1) == 0
+             else ['sshd -T could not say what SSH uses now (on Ubuntu, SSH may not have started yet). A real run writes the settings anyway.']) }}
+      when: ansible_check_mode
+
+    - name: Make the folder sshd checks for (Ubuntu starts SSH on demand)
+      become: true
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: ansible_facts['distribution'] == 'Ubuntu' and not ansible_check_mode
+
+    # sshd keeps the first value it reads for these words, so a block at the
+    # top wins over the rest of the file and its includes. The starter pack's
+    # block may sit above or below it; the two set different words.
+    - name: Write the settings at the top of the SSH settings
+      become: true
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        insertbefore: BOF
+        marker: "# {mark} mangest home servers: more SSH rules"
+        block: "{{ wanted | map('join', ' ') | join(newline) }}"
+        backup: true
+        validate: /usr/sbin/sshd -t -f %s
+      register: ssh_rules
+
+    - name: Make SSH read its settings again
+      become: true
+      ansible.builtin.service:
+        name: "{{ 'ssh' if ansible_facts['distribution'] == 'Ubuntu' else 'sshd' }}"
+        state: reloaded
+      when: ssh_rules is changed
+
+    - name: Read the settings SSH now uses
+      become: true
+      ansible.builtin.command:
+        argv: [/usr/sbin/sshd, -T]
+      changed_when: false
+      register: after
+      when: not ansible_check_mode
+
+    - name: Check that SSH uses every setting
+      tags: [judge]
+      vars:
+        s: "{{ dict(after.stdout_lines | select('search', ' ') | map('split', ' ', 1)) }}"
+        wrong: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for key, value in wanted if s[key | lower] | default('') | lower != value | lower -%}
+          {%- set ns.out = ns.out + [key ~ ' is ' ~ s[key | lower] | default('not set') ~ ', not ' ~ value] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+      ansible.builtin.assert:
+        that:
+          - wrong | length == 0
+        fail_msg: "SSH on {{ inventory_hostname }} does not use every setting: {{ wrong | join('; ') }}. Look at /etc/ssh/sshd_config."
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: Say which settings were left alone on purpose
+      tags: [judge]
+      vars:
+        s: "{{ dict((after.stdout_lines if not ansible_check_mode else before.stdout_lines | default([])) | select('search', ' ') | map('split', ' ', 1)) }}"
+      ansible.builtin.debug:
+        msg:
+          - "Left as they are, to compare with the benchmark by hand (see \"CIS check: sign-in\"):"
+          - "Ciphers: {{ s['ciphers'] | default('unknown') }}"
+          - "MACs: {{ s['macs'] | default('unknown') }}"
+          - "KexAlgorithms: {{ s['kexalgorithms'] | default('unknown') }}"

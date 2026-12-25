@@ -1,0 +1,10 @@
+# A dry run that keeps USB drives: the loaded usb_storage is left alone.
+# playbook: cis-fix-modules
+# rc: 0
+# mode: check
+# expect: None of these modules is loaded.
+# expect: changed=0
+usb_storage: false
+proc_modules:
+  stdout_lines:
+    - "usb_storage 86016 1 uas, Live 0x0000000000000000"

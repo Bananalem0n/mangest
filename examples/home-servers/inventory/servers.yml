@@ -1,0 +1,25 @@
+# Two example servers. The addresses are from a range kept for documentation
+# (192.0.2.0/24): put your own servers here.
+# No user names and no keys here: mangest's server settings say how it signs in.
+#
+# cis_accepted lists the findings of the CIS check tasks that are accepted
+# on purpose on that server, by the id each finding shows in brackets. An
+# accepted finding is listed as met, with the words "accepted difference",
+# and does not fail the check. The reason is for people; the tasks print
+# only the id.
+all:
+  children:
+    ubuntu:
+      hosts:
+        web-1:
+          ansible_host: 192.0.2.10
+          cis_accepted:
+            server-web: This server is a web server.
+    alma:
+      hosts:
+        desk-1:
+          ansible_host: 192.0.2.20
+          cis_accepted:
+            ip-forward: A container runtime needs forwarding.
+            server-avahi: The desktop uses it.
+            server-cups: The desktop uses it.

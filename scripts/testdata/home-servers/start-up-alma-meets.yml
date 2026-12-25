@@ -1,0 +1,97 @@
+# A RHEL-family server that meets every check of the report, with SELinux
+# permissive (Level 1 asks only that it is not off).
+# playbook: cis-check-start-up
+# rc: 0
+# expect: met: The cramfs module is off: switched off
+# expect: met: The usb-storage module is off: switched off
+# expect: met: /tmp is mounted with nodev, nosuid, noexec
+# expect: met: /var/tmp is mounted with nodev, nosuid, noexec
+# expect: met: Packages are checked for signatures: gpgcheck in dnf.conf is 1
+# expect: met: SELinux is on: it is permissive (enforcing is Level 2)
+# expect: met: SELinux uses the targeted policy: it uses targeted
+# expect: met: setroubleshoot and mcstrans are not installed
+# expect: met: The system-wide crypto policy is not LEGACY: it is DEFAULT
+# expect: met: systemd keeps no core dumps: Storage is none, ProcessSizeMax is 0
+# expect: met: Core dumps are limited to 0 for everyone (* hard core 0): it is 0
+# expect: met: /boot/grub2/grubenv is 0600 or tighter, owned by root:root: it is 0600 root:root
+# expect: met: /etc/motd tells nothing about the system
+# expect: met: /etc/issue tells nothing about the system
+# expect: not checked: The GNOME sign-in screen settings: no task covers them
+# absent: NOT MET
+# absent: AppArmor
+# absent: apport
+_file: &file {exists: true, mode: "0600", rusr: true, wusr: true, xusr: false, rgrp: false, wgrp: false, xgrp: false, roth: false, woth: false, xoth: false, isuid: false, isgid: false, pw_name: root, gr_name: root}
+ubuntu: false
+os_id: almalinux
+installed: [podman, gdm, firewalld, chrony]
+mounts:
+  - {mount: /, options: "rw,seclabel,relatime,attr2,inode64"}
+  - {mount: /tmp, options: "rw,nosuid,nodev,noexec,seclabel"}
+  - {mount: /dev/shm, options: "rw,nosuid,nodev,noexec,seclabel"}
+  - {mount: /var/tmp, options: "rw,nosuid,nodev,noexec,relatime"}
+modprobe_config:
+  stdout_lines:
+    - install cramfs /bin/false
+    - blacklist cramfs
+    - install usb_storage /bin/false
+    - blacklist usb_storage
+proc_modules:
+  stdout_lines:
+    - "xfs 2048000 2 - Live 0x0000000000000000"
+module_files:
+  files:
+    - {path: /lib/modules/6.12.0-55.el10.x86_64/kernel/fs/cramfs/cramfs.ko.xz}
+    - {path: /lib/modules/6.12.0-55.el10.x86_64/kernel/drivers/usb/storage/usb-storage.ko.xz}
+cmdline:
+  stdout: "BOOT_IMAGE=(hd0,gpt2)/vmlinuz-6.12.0-55.el10.x86_64 root=/dev/mapper/almalinux-root ro rhgb quiet"
+dnf_trust:
+  stdout_lines:
+    - /etc/dnf/dnf.conf:gpgcheck=1
+    - /etc/yum.repos.d/almalinux-baseos.repo:gpgcheck=1
+    - /etc/yum.repos.d/almalinux-appstream.repo:gpgcheck = 1
+selinux_status:
+  stdout_lines:
+    - "SELinux status:                 enabled"
+    - "SELinuxfs mount:                /sys/fs/selinux"
+    - "Loaded policy name:             targeted"
+    - "Current mode:                   permissive"
+    - "Mode from config file:          permissive"
+crypto_policy:
+  rc: 0
+  stdout: DEFAULT
+boot_stats:
+  results:
+    - {item: /boot/grub2/grub.cfg, stat: *file}
+    - {item: /boot/grub2/grubenv, stat: {<<: *file, mode: "0600"}}
+    - {item: /boot/grub2/user.cfg, stat: {exists: false}}
+process_values:
+  stdout_lines:
+    - kernel.randomize_va_space = 2
+    - kernel.yama.ptrace_scope = 1
+    - fs.suid_dumpable = 0
+core_limits:
+  stdout_lines:
+    - "*     hard   core    0"
+coredump_program:
+  stat: {exists: true}
+coredump_conf:
+  rc: 0
+  stdout_lines:
+    - "# /etc/systemd/coredump.conf"
+    - "[Coredump]"
+    - "#Storage=external"
+    - "Storage=external"
+    - "# /etc/systemd/coredump.conf.d/60-mangest-cis.conf"
+    - "[Coredump]"
+    - "Storage=none"
+    - "ProcessSizeMax=0"
+banner_texts:
+  results:
+    - {item: /etc/motd, rc: 0, stdout: "Authorized users only."}
+    - {item: /etc/issue, rc: 0, stdout: "Authorized users only."}
+    - {item: /etc/issue.net, rc: 0, stdout: "Authorized users only."}
+banner_stats:
+  results:
+    - {item: /etc/motd, stat: {<<: *file, mode: "0644", rgrp: true, roth: true}}
+    - {item: /etc/issue, stat: {<<: *file, mode: "0644", rgrp: true, roth: true}}
+    - {item: /etc/issue.net, stat: {<<: *file, mode: "0644", rgrp: true, roth: true}}

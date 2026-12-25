@@ -1,0 +1,12 @@
+name: "CIS fix: journald and log file rights"
+summary: Keep the journal on disk and compressed, make rsyslog create closed files, and take away rights that are too open on log files.
+guidance: |-
+  It writes /etc/systemd/journald.conf.d/60-mangest-cis.conf (Storage=persistent, Compress=yes, and ForwardToSyslog=yes when rsyslog runs) and restarts journald, which keeps its entries.
+  When rsyslog runs without $FileCreateMode 0640, it adds that setting, checks rsyslog's whole configuration (rsyslogd -N1), and takes the file back out if rsyslog does not accept it.
+  Log files under /var/log lose the rights others have and the group's write. Sign-in records (lastlog, wtmp, btmp) keep the group write the system gives them.
+  A program that rotates its logs may create new files with its own rights; run this task again, or mark it as a standard.
+  A dry run lists the log files that would change.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-logs.yml
+changes_servers: true
+timeout_seconds: 900

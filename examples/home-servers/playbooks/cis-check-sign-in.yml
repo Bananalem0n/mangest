@@ -1,0 +1,563 @@
+- name: Check sign-in rules against CIS Level 1
+  hosts: all
+  gather_facts: true
+  vars:
+    ssh_weak:
+      ciphers: [3des-cbc, aes128-cbc, aes192-cbc, aes256-cbc, rijndael-cbc@lysator.liu.se, blowfish-cbc, cast128-cbc, arcfour, arcfour128, arcfour256]
+      macs: [hmac-md5, hmac-md5-96, hmac-ripemd160, hmac-sha1-96, umac-64@openssh.com, hmac-md5-etm@openssh.com,
+             hmac-md5-96-etm@openssh.com, hmac-ripemd160-etm@openssh.com, hmac-sha1-96-etm@openssh.com, umac-64-etm@openssh.com]
+      kexalgorithms: [diffie-hellman-group1-sha1, diffie-hellman-group14-sha1, diffie-hellman-group-exchange-sha1]
+    pam_files:
+      ubuntu: [/etc/pam.d/common-auth, /etc/pam.d/common-password, /etc/pam.d/common-account]
+      alma: [/etc/pam.d/system-auth, /etc/pam.d/password-auth]
+    shell_files: [/etc/profile, /etc/bashrc, /etc/bash.bashrc]
+    too_open:
+      "0600": [xusr, rgrp, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0640": [xusr, wgrp, xgrp, roth, woth, xoth, isuid, isgid]
+      "0644": [xusr, wgrp, xgrp, woth, xoth, isuid, isgid]
+    # Accounts the benchmark lets keep a shell although they are system accounts.
+    shell_exceptions: [root, sync, shutdown, halt, nfsnobody]
+    # Short expected-value phrases for the evidence artifact, keyed by catalog id.
+    evidence_expected:
+      ssh-maxauthtries: "4 or fewer"
+      ssh-logingracetime: "1 to 60 seconds"
+      ssh-clientalive: "interval > 0 and count max > 0"
+      ssh-banner: "banner file set"
+      ssh-permitemptypasswords: "no"
+      ssh-hostbased: "no"
+      ssh-ignorerhosts: "yes"
+      ssh-permituserenvironment: "no"
+      ssh-maxsessions: "10 or fewer"
+      ssh-maxstartups: "10:30:60 or fewer"
+      ssh-loglevel: "INFO or VERBOSE"
+      ssh-usepam: "yes"
+      ssh-x11: "no"
+      ssh-permitrootlogin: "no"
+      ssh-access: "AllowUsers, AllowGroups, DenyUsers or DenyGroups set"
+      ssh-ciphers: "no weak ciphers"
+      ssh-macs: "no weak MACs"
+      ssh-kexalgorithms: "no weak key exchange algorithms"
+      ssh-file-rights-config: "0600 or tighter, root:root"
+      ssh-file-rights-private-keys: "0600 root:root (or 0640 root:ssh_keys) or tighter"
+      ssh-file-rights-public-keys: "0644 or tighter, root:root"
+      sudo-installed: "installed"
+      sudo-use-pty: "Defaults use_pty set"
+      sudo-logfile: "Defaults logfile set"
+      sudo-timeout: "15 minutes or less"
+      sudo-password: "password required"
+      sudo-authenticate: "no !authenticate"
+      su-restricted: "pam_wheel with use_uid and empty group"
+      pass-max-days: "1 to 365 days"
+      pass-min-days: "1 day or more"
+      pass-warn-age: "7 days or more"
+      pass-hash: "SHA512 or yescrypt"
+      inactive-lock: "0 to 45 days"
+      pwquality-length: "14 characters or more"
+      pwquality-classes: "4 character classes"
+      pwquality-other: "difok >= 2, maxrepeat/maxsequence 1..3, dictcheck != 0, enforce_for_root"
+      faillock-rules: "deny 1..5, unlock_time 0 or >= 900"
+      pwhistory-rules: "remember >= 24 and enforce_for_root"
+      pam-pwquality: "pam_pwquality.so in PAM stack"
+      pam-faillock: "pam_faillock.so in PAM stack"
+      pam-pwhistory: "pam_pwhistory.so in PAM stack"
+      pam-nullok: "no nullok on pam_unix.so"
+      root-uid: "only root has UID 0"
+      root-gid: "only root group has GID 0, root in it"
+      root-password: "set or locked"
+      root-umask: "027 or stricter"
+      system-shells: "no login shell on system accounts"
+      no-shell-locked: "accounts without login shell locked"
+      nologin-shells: "nologin not in /etc/shells"
+      account-ages: "365 days or less"
+      account-warn: "7 days or more"
+      account-inactive: "45 days or less"
+      account-changed-future: "none in the future"
+      default-umask: "027 or stricter"
+      shell-timeout: "TMOUT 1 to 900 seconds"
+      root-path: "no empty, relative or writable folders"
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Read the installed packages
+      ansible.builtin.package_facts:
+
+    - name: Note the system, its packages and today's date
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+        installed: "{{ ansible_facts['packages'] | list }}"
+        today_days: "{{ (ansible_facts['date_time']['epoch'] | int / 86400) | int }}"
+
+    # Every step below only reads, so they all run in a dry run too.
+    - name: Read the settings
+      become: true
+      block:
+        - name: Read the settings SSH uses
+          ansible.builtin.command:
+            argv: [/usr/sbin/sshd, -T]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: sshd_settings
+
+        - name: Look at the SSH settings files and host keys
+          ansible.builtin.find:
+            paths: [/etc/ssh, /etc/ssh/sshd_config.d]
+            patterns: [sshd_config, "*.conf", "ssh_host_*_key", "ssh_host_*_key.pub"]
+          register: ssh_files
+
+        - name: Read the sudo rules
+          ansible.builtin.shell: grep -rhsE '^[^#]*(Defaults|NOPASSWD|!authenticate)' /etc/sudoers /etc/sudoers.d/ || true
+          check_mode: false
+          changed_when: false
+          register: sudo_rules
+
+        - name: Read who may use su
+          ansible.builtin.shell: grep -sE '^\s*auth\s+(required|requisite)\s+pam_wheel\.so' /etc/pam.d/su || true
+          check_mode: false
+          changed_when: false
+          register: su_rule
+
+        - name: Read the account defaults
+          ansible.builtin.shell: grep -E '^\s*(PASS_MAX_DAYS|PASS_MIN_DAYS|PASS_WARN_AGE|ENCRYPT_METHOD|UMASK|UID_MIN)\s' /etc/login.defs || true
+          check_mode: false
+          changed_when: false
+          register: login_defs
+
+        - name: Read the defaults for new accounts
+          ansible.builtin.command:
+            argv: [useradd, -D]
+          check_mode: false
+          changed_when: false
+          register: useradd_defaults
+
+        - name: Read the password quality rules
+          ansible.builtin.shell: grep -hsE '^\s*[a-z_]+' /etc/security/pwquality.conf /etc/security/pwquality.conf.d/*.conf || true
+          check_mode: false
+          changed_when: false
+          register: pwquality
+
+        - name: Read the lock-out rules
+          ansible.builtin.shell: grep -hsE '^\s*[a-z_]+' /etc/security/faillock.conf || true
+          check_mode: false
+          changed_when: false
+          register: faillock
+
+        - name: Read the password history rules
+          ansible.builtin.shell: grep -hsE '^\s*[a-z_]+' /etc/security/pwhistory.conf || true
+          check_mode: false
+          changed_when: false
+          register: pwhistory
+
+        - name: Read which password modules the PAM stack uses
+          ansible.builtin.shell: >-
+            grep -HsE '^[^#]*pam_(pwquality|faillock|pwhistory|unix)\.so'
+            {{ pam_files['ubuntu' if ubuntu | bool else 'alma'] | join(' ') }} || true
+          check_mode: false
+          changed_when: false
+          register: pam_lines
+
+        - name: Read the umask and time-out settings of the shells
+          ansible.builtin.shell: >-
+            grep -HsE '^[^#]*(umask\s+[0-7]+|TMOUT=)' {{ shell_files | join(' ') }} /etc/profile.d/*.sh || true
+          check_mode: false
+          changed_when: false
+          register: shell_settings
+
+        - name: Read root's own umask
+          ansible.builtin.shell: grep -HsE '^[^#]*umask\s+[0-7]+' /root/.bash_profile /root/.bashrc /root/.profile || true
+          check_mode: false
+          changed_when: false
+          register: root_umask
+
+        - name: Read the accounts
+          ansible.builtin.command:
+            argv: [cat, /etc/passwd]
+          check_mode: false
+          changed_when: false
+          register: passwd
+
+        - name: Read the groups
+          ansible.builtin.command:
+            argv: [cat, /etc/group]
+          check_mode: false
+          changed_when: false
+          register: group_file
+
+        - name: Read the shells
+          ansible.builtin.command:
+            argv: [cat, /etc/shells]
+          check_mode: false
+          changed_when: false
+          register: shells
+
+        # Prints whether each password is empty, locked or set, and its dates. Never the password itself.
+        - name: Read the password ages
+          ansible.builtin.command:
+            argv:
+              - awk
+              - -F
+              - ":"
+              - '{ s = ($2 == "") ? "EMPTY" : (($2 ~ /^[!*]/) ? "LOCKED" : "SET"); print $1 ":" $3 ":" $4 ":" $5 ":" $6 ":" $7 ":" s }'
+              - /etc/shadow
+          check_mode: false
+          changed_when: false
+          register: shadow
+
+    - name: Weigh the SSH settings
+      tags: [judge]
+      vars:
+        s: "{{ dict(sshd_settings.stdout_lines | default([]) | select('search', ' ') | map('split', ' ', 1)) }}"
+        startups: "{{ (s['maxstartups'] | default('10:30:100')).split(':') + ['0', '0', '0'] }}"
+        access: "{{ ['allowusers', 'allowgroups', 'denyusers', 'denygroups'] | select('in', s) | list }}"
+      ansible.builtin.set_fact:
+        ssh_checks: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- if sshd_settings.rc != 0 -%}
+          {%- set ns.out = [{'id': 'ssh-settings', 'state': 'not checked', 'text': 'The SSH server settings: sshd -T did not answer: ' ~ (sshd_settings.stderr | default('') | trim or sshd_settings.msg | default('no SSH server')) }] -%}
+          {%- else -%}
+          {%- set ns.out = [
+               {'id': 'ssh-maxauthtries', 'state': 'met' if s['maxauthtries'] | default('6') | int <= 4 else 'not met', 'text': 'SSH allows 4 tries or fewer: MaxAuthTries is ' ~ s['maxauthtries'] | default('?')},
+               {'id': 'ssh-logingracetime', 'state': 'met' if 1 <= s['logingracetime'] | default('120') | int <= 60 else 'not met', 'text': 'SSH waits at most 60 seconds for a sign-in: LoginGraceTime is ' ~ s['logingracetime'] | default('?')},
+               {'id': 'ssh-clientalive', 'state': 'met' if s['clientaliveinterval'] | default('0') | int > 0 and s['clientalivecountmax'] | default('0') | int > 0 else 'not met',
+                'text': 'SSH drops connections that stop answering: ClientAliveInterval is ' ~ s['clientaliveinterval'] | default('?') ~ ', ClientAliveCountMax is ' ~ s['clientalivecountmax'] | default('?')},
+               {'id': 'ssh-banner', 'state': 'met' if s['banner'] | default('none') != 'none' else 'not met', 'text': 'SSH shows a banner: Banner is ' ~ s['banner'] | default('none')},
+               {'id': 'ssh-permitemptypasswords', 'state': 'met' if s['permitemptypasswords'] | default('') == 'no' else 'not met', 'text': 'SSH refuses empty passwords: PermitEmptyPasswords is ' ~ s['permitemptypasswords'] | default('?')},
+               {'id': 'ssh-hostbased', 'state': 'met' if s['hostbasedauthentication'] | default('') == 'no' else 'not met', 'text': 'SSH refuses host-based sign-in: HostbasedAuthentication is ' ~ s['hostbasedauthentication'] | default('?')},
+               {'id': 'ssh-ignorerhosts', 'state': 'met' if s['ignorerhosts'] | default('') == 'yes' else 'not met', 'text': 'SSH ignores .rhosts files: IgnoreRhosts is ' ~ s['ignorerhosts'] | default('?')},
+               {'id': 'ssh-permituserenvironment', 'state': 'met' if s['permituserenvironment'] | default('') == 'no' else 'not met', 'text': "SSH ignores users' own environment settings: PermitUserEnvironment is " ~ s['permituserenvironment'] | default('?')},
+               {'id': 'ssh-maxsessions', 'state': 'met' if s['maxsessions'] | default('10') | int <= 10 else 'not met', 'text': 'SSH allows 10 sessions per connection or fewer: MaxSessions is ' ~ s['maxsessions'] | default('?')},
+               {'id': 'ssh-maxstartups', 'state': 'met' if startups[0] | int <= 10 and startups[1] | int <= 30 and startups[2] | int <= 60 else 'not met', 'text': 'SSH limits sign-ins in progress to 10:30:60 or fewer: MaxStartups is ' ~ s['maxstartups'] | default('?')},
+               {'id': 'ssh-loglevel', 'state': 'met' if s['loglevel'] | default('') | upper in ['INFO', 'VERBOSE'] else 'not met', 'text': 'SSH logs at INFO or VERBOSE: LogLevel is ' ~ s['loglevel'] | default('?')},
+               {'id': 'ssh-usepam', 'state': 'met' if s['usepam'] | default('') == 'yes' else 'not met', 'text': 'SSH uses PAM: UsePAM is ' ~ s['usepam'] | default('?')},
+               {'id': 'ssh-x11', 'state': 'met' if s['x11forwarding'] | default('') == 'no' else 'not met', 'text': 'SSH does not forward X11: X11Forwarding is ' ~ s['x11forwarding'] | default('?')},
+               {'id': 'ssh-permitrootlogin', 'state': 'met' if s['permitrootlogin'] | default('') == 'no' else 'not met', 'text': 'SSH refuses root: PermitRootLogin is ' ~ s['permitrootlogin'] | default('?')},
+               {'id': 'ssh-access', 'state': 'met' if access else 'not met', 'text': 'SSH says who may sign in (AllowUsers, AllowGroups, DenyUsers or DenyGroups)' ~ ((': ' ~ access | join(', ') ~ ' is set') if access else ': none is set')}] -%}
+          {%- for key, weak in ssh_weak.items() -%}
+          {%- set used = (s[key] | default('')).split(',') | select('in', weak) | list -%}
+          {%- set ns.out = ns.out + [{'id': 'ssh-' ~ key, 'state': 'not met' if used else 'met', 'text': 'SSH offers no weak ' ~ key ~ ((': ' ~ used | join(', ')) if used else '')}] -%}
+          {%- endfor -%}
+          {%- set ns.out = ns.out + [
+               {'id': 'ssh-gssapi', 'state': 'not checked', 'text': 'GSSAPIAuthentication (Level 2): it is ' ~ s['gssapiauthentication'] | default('?')},
+               {'id': 'ssh-disableforwarding', 'state': 'not checked', 'text': 'DisableForwarding (Level 2): it is ' ~ s['disableforwarding'] | default('?')}] -%}
+          {%- endif -%}
+          {%- for f in ssh_files.files -%}
+          {%- set name = f.path | basename -%}
+          {%- if name.endswith('.pub') -%}{%- set most, groups = '0644', ['root'] -%}
+          {%- elif name.startswith('ssh_host_') and f.gr_name == 'ssh_keys' -%}{%- set most, groups = '0640', ['ssh_keys'] -%}
+          {%- else -%}{%- set most, groups = '0600', ['root'] -%}
+          {%- endif -%}
+          {%- set bad = too_open[most] | map('extract', f) | select | list | length > 0 or f.pw_name != 'root' or f.gr_name not in groups -%}
+          {%- set ns.out = ns.out + [{'id': 'ssh-file-rights', 'state': 'not met' if bad else 'met',
+               'text': f.path ~ ' is ' ~ most ~ ' or tighter, owned by root:' ~ groups | join('|') ~ ': it is ' ~ f.mode ~ ' ' ~ f.pw_name ~ ':' ~ f.gr_name}] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+
+    - name: Weigh sudo, su and the password rules
+      tags: [judge]
+      vars:
+        rules: "{{ sudo_rules.stdout_lines | map('trim') | list }}"
+        defaults: "{{ rules | select('match', 'Defaults') | list }}"
+        sudo_timeout: "{{ defaults | select('search', 'timestamp_timeout=') | map('regex_replace', '^.*timestamp_timeout=\\s*(-?[0-9]+).*$', '\\g<1>') | list | last | default('') }}"
+        no_password: "{{ rules | select('search', 'NOPASSWD') | map('split') | map('first') | unique | list }}"
+        defs: "{{ dict(login_defs.stdout_lines | map('trim') | map('split', None, 1)) }}"
+        new_accounts: "{{ dict(useradd_defaults.stdout_lines | select('search', '=') | map('split', '=', 1)) }}"
+        pwq: >-
+          {{ dict(pwquality.stdout_lines | map('regex_replace', '#.*$', '') | map('trim') | select
+             | map('regex_replace', '^([a-z_]+)\s*$', '\g<1> = yes') | map('regex_replace', '\s*=\s*', '=') | map('split', '=', 1)) }}
+        fl: >-
+          {{ dict(faillock.stdout_lines | map('regex_replace', '#.*$', '') | map('trim') | select
+             | map('regex_replace', '^([a-z_]+)\s*$', '\g<1> = yes') | map('regex_replace', '\s*=\s*', '=') | map('split', '=', 1)) }}
+        ph: >-
+          {{ dict(pwhistory.stdout_lines | map('regex_replace', '#.*$', '') | map('trim') | select
+             | map('regex_replace', '^([a-z_]+)\s*$', '\g<1> = yes') | map('regex_replace', '\s*=\s*', '=') | map('split', '=', 1)) }}
+        credits: "{{ ['dcredit', 'ucredit', 'lcredit', 'ocredit'] | map('extract', pwq) | map('default', '0') | map('int') | select('lt', 0) | list | length }}"
+        pam: "{{ pam_lines.stdout_lines | map('regex_replace', '^[^:]*:', '') | list }}"
+        unix_lines: "{{ pam | select('search', 'pam_unix\\.so') | list }}"
+        wheel: "{{ su_rule.stdout_lines | select('search', 'use_uid') | select('search', 'group=') | list }}"
+        wheel_group: "{{ wheel | map('regex_replace', '^.*group=(\\S+).*$', '\\g<1>') | first | default('') }}"
+        group_rows: "{{ group_file.stdout_lines | map('split', ':') | list }}"
+        wheel_members: "{{ group_rows | selectattr(0, 'equalto', wheel_group) | map(attribute=3) | first | default('') }}"
+      ansible.builtin.set_fact:
+        rule_checks:
+          - id: sudo-installed
+            state: "{{ 'met' if 'sudo' in installed or 'sudo-rs' in installed else 'not met' }}"
+            text: sudo is installed
+          - id: sudo-use-pty
+            state: "{{ 'met' if defaults | select('search', '(^|[\\s,])use_pty') | list and not defaults | select('search', '!\\s*use_pty') | list else 'not met' }}"
+            text: "sudo runs commands in their own terminal (Defaults use_pty)"
+          - id: sudo-logfile
+            state: "{{ 'met' if defaults | select('search', 'logfile\\s*=') | list else 'not met' }}"
+            text: "sudo keeps its own log file (Defaults logfile=...)"
+          - id: sudo-timeout
+            state: "{{ 'met' if sudo_timeout == '' or 0 <= sudo_timeout | int <= 15 else 'not met' }}"
+            text: "sudo asks again after 15 minutes or less: timestamp_timeout is {{ sudo_timeout or 'not set (the default)' }}"
+          - id: sudo-password
+            state: "{{ 'not met' if no_password else 'met' }}"
+            text: >-
+              sudo asks for a password{{ (': it does not for ' ~ no_password | join(', ') ~ '. No task changes this, since mangest may need it') if no_password else '' }}
+          - id: sudo-authenticate
+            state: "{{ 'not met' if rules | select('search', '!authenticate') | list else 'met' }}"
+            text: sudo never switches off asking for a password everywhere (!authenticate)
+          - id: su-restricted
+            state: "{{ 'met' if wheel and wheel_members | trim == '' else 'not met' }}"
+            text: >-
+              su is limited to an empty group{{ (': the group is ' ~ wheel_group ~ ' with members ' ~ wheel_members) if wheel and wheel_members | trim
+              else ('' if wheel else ': pam_wheel with use_uid and group= is not in /etc/pam.d/su') }}
+          - id: pass-max-days
+            state: "{{ 'met' if 0 < defs['PASS_MAX_DAYS'] | default('99999') | int <= 365 else 'not met' }}"
+            text: "New passwords expire within 365 days: PASS_MAX_DAYS is {{ defs['PASS_MAX_DAYS'] | default('not set') }}"
+          - id: pass-min-days
+            state: "{{ 'met' if defs['PASS_MIN_DAYS'] | default('0') | int >= 1 else 'not met' }}"
+            text: "New passwords are kept at least a day: PASS_MIN_DAYS is {{ defs['PASS_MIN_DAYS'] | default('not set') }}"
+          - id: pass-warn-age
+            state: "{{ 'met' if defs['PASS_WARN_AGE'] | default('0') | int >= 7 else 'not met' }}"
+            text: "People are warned 7 days before a password expires: PASS_WARN_AGE is {{ defs['PASS_WARN_AGE'] | default('not set') }}"
+          - id: pass-hash
+            state: "{{ 'met' if defs['ENCRYPT_METHOD'] | default('') | upper in ['SHA512', 'YESCRYPT'] else 'not met' }}"
+            text: "Passwords are stored with SHA512 or yescrypt: ENCRYPT_METHOD is {{ defs['ENCRYPT_METHOD'] | default('not set') }}"
+          - id: inactive-lock
+            state: "{{ 'met' if 0 <= new_accounts['INACTIVE'] | default('-1') | int <= 45 else 'not met' }}"
+            text: "New accounts lock 45 days or less after their password expires: INACTIVE is {{ new_accounts['INACTIVE'] | default('not set') }}"
+          - id: pwquality-length
+            state: "{{ 'met' if pwq['minlen'] | default('8') | int >= 14 else 'not met' }}"
+            text: "Passwords are 14 characters or longer: minlen is {{ pwq['minlen'] | default('not set') }}"
+          - id: pwquality-classes
+            state: "{{ 'met' if pwq['minclass'] | default('0') | int >= 4 or credits | int == 4 else 'not met' }}"
+            text: "Passwords mix four kinds of character: minclass is {{ pwq['minclass'] | default('not set') }}, {{ credits }} of the four credits are below 0"
+          - id: pwquality-other
+            state: >-
+              {{ 'met' if pwq['difok'] | default('1') | int >= 2 and 1 <= pwq['maxrepeat'] | default('0') | int <= 3
+                 and 1 <= pwq['maxsequence'] | default('0') | int <= 3 and pwq['dictcheck'] | default('1') != '0' and 'enforce_for_root' in pwq else 'not met' }}
+            text: >-
+              Password rules: difok {{ pwq['difok'] | default('not set') }} (2 or more), maxrepeat {{ pwq['maxrepeat'] | default('not set') }} and
+              maxsequence {{ pwq['maxsequence'] | default('not set') }} (1 to 3), dictcheck {{ pwq['dictcheck'] | default('not set') }} (not 0),
+              enforce_for_root {{ 'set' if 'enforce_for_root' in pwq else 'not set' }}
+          - id: faillock-rules
+            state: "{{ 'met' if 1 <= fl['deny'] | default('3') | int <= 5 and (fl['unlock_time'] | default('600') | int == 0 or fl['unlock_time'] | default('600') | int >= 900) else 'not met' }}"
+            text: "Accounts lock after 5 wrong passwords or fewer, for 15 minutes or more: deny is {{ fl['deny'] | default('not set') }}, unlock_time is {{ fl['unlock_time'] | default('not set') }}"
+          - id: pwhistory-rules
+            state: "{{ 'met' if ph['remember'] | default('10') | int >= 24 and 'enforce_for_root' in ph else 'not met' }}"
+            text: "The last 24 passwords cannot be used again: remember is {{ ph['remember'] | default('not set') }}, enforce_for_root {{ 'set' if 'enforce_for_root' in ph else 'not set' }}"
+          - id: pam-pwquality
+            state: "{{ 'met' if pam | select('search', 'pam_pwquality\\.so') | list else 'not met' }}"
+            text: The PAM stack checks password quality (pam_pwquality). No task changes the PAM stack
+          - id: pam-faillock
+            state: "{{ 'met' if pam | select('search', 'pam_faillock\\.so') | list else 'not met' }}"
+            text: The PAM stack locks accounts after wrong passwords (pam_faillock). No task changes the PAM stack
+          - id: pam-pwhistory
+            state: "{{ 'met' if pam | select('search', 'pam_pwhistory\\.so') | list else 'not met' }}"
+            text: The PAM stack remembers old passwords (pam_pwhistory). No task changes the PAM stack
+          - id: pam-nullok
+            state: "{{ 'not met' if unix_lines | select('search', '(^|\\s)nullok') | list else 'met' }}"
+            text: The PAM stack refuses empty passwords (no nullok on pam_unix). No task changes the PAM stack
+
+    - name: Weigh the accounts
+      tags: [judge]
+      vars:
+        users: "{{ passwd.stdout_lines | map('split', ':') | selectattr('6', 'defined') | list }}"
+        group_rows: "{{ group_file.stdout_lines | map('split', ':') | selectattr('2', 'defined') | list }}"
+        ages: "{{ shadow.stdout_lines | map('split', ':') | selectattr('6', 'defined') | list }}"
+        with_password: "{{ ages | selectattr(6, 'equalto', 'SET') | list }}"
+        valid_shells: "{{ shells.stdout_lines | map('trim') | reject('match', '#') | select | reject('search', 'nologin') | list }}"
+        uid_min: "{{ login_defs.stdout_lines | select('match', '\\s*UID_MIN\\s') | map('split') | map('last') | first | default('1000') | int }}"
+        system_with_shell: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for u in users if u[0] not in shell_exceptions and u[2] is match('[0-9]+$') and u[2] | int < uid_min | int and u[6] in valid_shells -%}
+          {%- set ns.out = ns.out + [u[0]] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+        no_shell_names: "{{ users | rejectattr(0, 'equalto', 'root') | rejectattr(6, 'in', valid_shells) | map(attribute=0) | list }}"
+        unlocked_no_shell: "{{ ages | selectattr(0, 'in', no_shell_names) | selectattr(6, 'equalto', 'SET') | map(attribute=0) | list }}"
+        long_lived: "{{ with_password | rejectattr(3, 'regex', '^([1-9]|[1-9][0-9]|[12][0-9][0-9]|3[0-5][0-9]|36[0-5])$') | map(attribute=0) | list }}"
+        no_warning: "{{ with_password | rejectattr(4, 'regex', '^([7-9]|[1-9][0-9]+)$') | map(attribute=0) | list }}"
+        never_locked: "{{ with_password | rejectattr(5, 'regex', '^([0-9]|[1-3][0-9]|4[0-5])$') | map(attribute=0) | list }}"
+        settings: "{{ shell_settings.stdout_lines | map('regex_replace', '^[^:]*:', '') | map('trim') | list }}"
+        umask_values: "{{ settings | select('search', 'umask\\s+[0-7]+') | map('regex_replace', '^.*umask\\s+0*([0-7]+).*$', '\\g<1>') | list }}"
+        root_umasks: "{{ root_umask.stdout_lines | map('regex_replace', '^.*umask\\s+0*([0-7]+).*$', '\\g<1>') | list }}"
+        defs_umask: "{{ login_defs.stdout_lines | select('match', '\\s*UMASK\\s') | map('split') | map('last') | first | default('022') | regex_replace('^0*', '') }}"
+        tmout: "{{ settings | select('search', 'TMOUT=') | map('regex_replace', '^.*TMOUT=\\s*([0-9]+).*$', '\\g<1>') | list }}"
+        # A umask is strict enough when the group may not write and others may do nothing.
+        strict_umasks: ['27', '37', '67', '77', '127', '137', '167', '177', '727', '737', '767', '777']
+      ansible.builtin.set_fact:
+        account_checks:
+          - id: root-uid
+            state: "{{ 'met' if users | selectattr(2, 'equalto', '0') | map(attribute=0) | list == ['root'] else 'not met' }}"
+            text: "Only root has user id 0: {{ users | selectattr(2, 'equalto', '0') | map(attribute=0) | join(', ') }} has"
+          - id: root-gid
+            state: "{{ 'met' if users | selectattr(0, 'equalto', 'root') | map(attribute=3) | list == ['0'] and group_rows | selectattr(2, 'equalto', '0') | map(attribute=0) | list == ['root'] else 'not met' }}"
+            text: "Only the root group has group id 0, and root is in it: {{ group_rows | selectattr(2, 'equalto', '0') | map(attribute=0) | join(', ') }} has it"
+          - id: root-password
+            state: "{{ 'met' if ages | selectattr(0, 'equalto', 'root') | map(attribute=6) | first | default('EMPTY') in ['SET', 'LOCKED'] else 'not met' }}"
+            text: "root has a password or is locked: it is {{ ages | selectattr(0, 'equalto', 'root') | map(attribute=6) | first | default('missing') | lower }}"
+          - id: root-umask
+            state: "{{ 'met' if root_umasks | reject('in', strict_umasks) | list | length == 0 else 'not met' }}"
+            text: "root's own shell files set no loose umask{{ (': ' ~ root_umasks | join(', ')) if root_umasks else '' }}"
+          - id: system-shells
+            state: "{{ 'not met' if system_with_shell else 'met' }}"
+            text: "System accounts have no login shell{{ (': ' ~ system_with_shell | join(', ') ~ ' has one') if system_with_shell else '' }}"
+          - id: no-shell-locked
+            state: "{{ 'not met' if unlocked_no_shell else 'met' }}"
+            text: "Accounts without a login shell are locked{{ (': ' ~ unlocked_no_shell | join(', ') ~ ' has a password') if unlocked_no_shell else '' }}"
+          - id: nologin-shells
+            state: "{{ 'not met' if shells.stdout_lines | select('search', 'nologin') | list else 'met' }}"
+            text: /etc/shells does not list nologin
+          - id: account-ages
+            state: "{{ 'not met' if long_lived else 'met' }}"
+            text: "Every password expires within 365 days{{ (': not for ' ~ long_lived | join(', ') ~ '. No task changes existing accounts') if long_lived else '' }}"
+          - id: account-warn
+            state: "{{ 'not met' if no_warning else 'met' }}"
+            text: "Every password warns 7 days or more before it expires{{ (': not for ' ~ no_warning | join(', ')) if no_warning else '' }}"
+          - id: account-inactive
+            state: "{{ 'not met' if never_locked else 'met' }}"
+            text: "Every account with a password locks 45 days or less after it expires{{ (': not ' ~ never_locked | join(', ')) if never_locked else '' }}"
+          - id: account-changed-future
+            state: "{{ 'met' if ages | map(attribute=1) | select('regex', '^[0-9]+$') | map('int') | select('gt', today_days | int) | list | length == 0 else 'not met' }}"
+            text: "No password was last changed in the future"
+          - id: default-umask
+            state: "{{ 'met' if defs_umask in strict_umasks and umask_values | reject('in', strict_umasks) | list | length == 0 else 'not met' }}"
+            text: >-
+              New files are closed to others by default (umask 027 or stricter): UMASK in login.defs is {{ defs_umask }}{{
+              (', and the shells set ' ~ umask_values | unique | join(', ')) if umask_values else '' }}
+          - id: shell-timeout
+            state: "{{ 'met' if tmout | map('int') | select('gt', 0) | select('le', 900) | list else 'not met' }}"
+            text: "Idle shells close after 15 minutes (TMOUT): {{ tmout | join(', ') or 'not set' }}. No task sets it"
+          - id: root-path
+            state: not checked
+            text: root's PATH holds no empty, relative or writable folders. Check it by hand
+
+    - name: Put the findings in one list
+      tags: [judge]
+      vars:
+        checks: "{{ ssh_checks + rule_checks + account_checks }}"
+        accepted: "{{ (cis_accepted | default({})).keys() | list }}"
+      ansible.builtin.set_fact:
+        not_met: "{{ checks | selectattr('state', 'equalto', 'not met') | rejectattr('id', 'in', accepted) | list }}"
+        report: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for c in checks if c.state == 'met' -%}{%- set ns.lines = ns.lines + ['met: ' ~ c.text] -%}{%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id in accepted -%}
+          {%- set ns.lines = ns.lines + ['met, accepted difference on this server: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id not in accepted -%}
+          {%- set ns.lines = ns.lines + ['NOT MET: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not checked' -%}{%- set ns.lines = ns.lines + ['not checked: ' ~ c.text] -%}{%- endfor -%}
+          {{ ns.lines }}
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ report }}"
+
+    - name: Build the control evidence
+      tags: [judge]
+      vars:
+        checks: "{{ ssh_checks + rule_checks + account_checks }}"
+        check_by_id: "{{ dict(checks | rejectattr('id', 'equalto', 'ssh-file-rights') | map(attribute='id') | zip(checks | rejectattr('id', 'equalto', 'ssh-file-rights'))) }}"
+        file_checks: "{{ checks | selectattr('id', 'equalto', 'ssh-file-rights') | list }}"
+        ssh_failed: "{{ 'ssh-settings' in check_by_id }}"
+        ssh_failed_text: "{{ ((check_by_id['ssh-settings'].text if ssh_failed else '') | string).encode('utf-8')[:300].decode('utf-8', 'ignore') }}"
+      ansible.builtin.set_fact:
+        evidence_controls: |-
+          {%- set ns = namespace(out=[], cfg_bad=[], cfg_all=[], priv_bad=[], priv_all=[], pub_bad=[], pub_all=[]) -%}
+          {%- for c in file_checks -%}
+          {%- set fpath = c.text.split(' is ')[0] -%}
+          {%- set fname = fpath | basename -%}
+          {%- if fname.endswith('.pub') -%}
+          {%- set ns.pub_all = ns.pub_all + [c.text] -%}
+          {%- if c.state == 'not met' -%}{%- set ns.pub_bad = ns.pub_bad + [fpath] -%}{%- endif -%}
+          {%- elif fname.startswith('ssh_host_') -%}
+          {%- set ns.priv_all = ns.priv_all + [c.text] -%}
+          {%- if c.state == 'not met' -%}{%- set ns.priv_bad = ns.priv_bad + [fpath] -%}{%- endif -%}
+          {%- else -%}
+          {%- set ns.cfg_all = ns.cfg_all + [c.text] -%}
+          {%- if c.state == 'not met' -%}{%- set ns.cfg_bad = ns.cfg_bad + [fpath] -%}{%- endif -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- for item in evidence_expected | dict2items -%}
+          {%- set cid = item.key -%}
+          {%- set exp = (item.value | string).encode('utf-8')[:200].decode('utf-8', 'ignore') -%}
+          {%- if ssh_failed and cid.startswith('ssh-') -%}
+          {%- set out_state = 'check_failed' -%}
+          {%- set obs = ssh_failed_text -%}
+          {%- elif cid == 'ssh-file-rights-config' -%}
+          {%- set out_state = 'not_met' if ns.cfg_bad else 'met' -%}
+          {%- set obs = (ns.cfg_bad | join(', ')) if ns.cfg_bad else ((ns.cfg_all | join('; ')) if ns.cfg_all else 'No matching files found') -%}
+          {%- elif cid == 'ssh-file-rights-private-keys' -%}
+          {%- set out_state = 'not_met' if ns.priv_bad else 'met' -%}
+          {%- set obs = (ns.priv_bad | join(', ')) if ns.priv_bad else ((ns.priv_all | join('; ')) if ns.priv_all else 'No matching files found') -%}
+          {%- elif cid == 'ssh-file-rights-public-keys' -%}
+          {%- set out_state = 'not_met' if ns.pub_bad else 'met' -%}
+          {%- set obs = (ns.pub_bad | join(', ')) if ns.pub_bad else ((ns.pub_all | join('; ')) if ns.pub_all else 'No matching files found') -%}
+          {%- elif cid in check_by_id -%}
+          {%- set c = check_by_id[cid] -%}
+          {%- set out_state = 'met' if c.state == 'met' else ('not_met' if c.state == 'not met' else 'unknown') -%}
+          {%- set obs = c.text | string -%}
+          {%- else -%}
+          {%- set out_state = 'unknown' -%}
+          {%- set obs = 'Not reported' -%}
+          {%- endif -%}
+          {%- set obs_capped = (obs | string).encode('utf-8')[:300].decode('utf-8', 'ignore') -%}
+          {%- set ns.out = ns.out + [{'id': cid, 'outcome': out_state, 'observed': obs_capped, 'expected': exp}] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+      when:
+        - (ansible_facts | default({})).get('distribution', '') == 'Ubuntu'
+        - (ansible_facts | default({})).get('distribution_version', '') == '24.04'
+        - mangest_artifacts_dir | default('', true) | length > 0
+
+    - name: Ensure the control evidence folder exists
+      tags: [judge]
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      ansible.builtin.file:
+        path: "{{ mangest_artifacts_dir }}/mangest-evidence"
+        state: directory
+        mode: "0700"
+      when:
+        - (ansible_facts | default({})).get('distribution', '') == 'Ubuntu'
+        - (ansible_facts | default({})).get('distribution_version', '') == '24.04'
+        - mangest_artifacts_dir | default('', true) | length > 0
+
+    - name: Write the control evidence file
+      tags: [judge]
+      delegate_to: localhost
+      become: false
+      check_mode: false
+      changed_when: false
+      vars:
+        evidence_payload:
+          format: "mangest.control-evidence/1"
+          check: "cis-check-sign-in"
+          revision: 1
+          host: "{{ inventory_hostname }}"
+          platform:
+            distribution: "{{ ansible_facts['distribution'] }}"
+            version: "{{ ansible_facts['distribution_version'] }}"
+          controls: "{{ evidence_controls }}"
+      ansible.builtin.copy:
+        dest: "{{ mangest_artifacts_dir }}/mangest-evidence/{{ inventory_hostname }}.json"
+        content: "{{ evidence_payload | to_nice_json }}\n"
+        mode: "0600"
+      when:
+        - (ansible_facts | default({})).get('distribution', '') == 'Ubuntu'
+        - (ansible_facts | default({})).get('distribution_version', '') == '24.04'
+        - mangest_artifacts_dir | default('', true) | length > 0
+
+    - name: Fail when something is not met
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ not_met | length }} of the checks are not met on {{ inventory_hostname }}:
+          {{ not_met | map(attribute='id') | unique | join(', ') }}. The list above says what was found.
+      when: not_met | length > 0

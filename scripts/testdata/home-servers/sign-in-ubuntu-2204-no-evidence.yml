@@ -1,0 +1,76 @@
+# Non-24.04 system (Ubuntu 22.04): no evidence file is written.
+# playbook: cis-check-sign-in
+# rc: 0
+# expect: met: SSH allows 4 tries or fewer: MaxAuthTries is 4
+# no-artifact: mangest-evidence/localhost.json
+ansible_facts:
+  distribution: Ubuntu
+  distribution_version: "22.04"
+_key: &key {mode: "0600", pw_name: root, gr_name: root, rusr: true, wusr: true, xusr: false, rgrp: false, wgrp: false, xgrp: false, roth: false, woth: false, xoth: false, isuid: false, isgid: false}
+installed: [sudo, openssh-server, libpam-modules]
+today_days: 20437
+sshd_settings:
+  rc: 0
+  stdout_lines:
+    - usepam yes
+    - logingracetime 60
+    - x11forwarding no
+    - maxauthtries 4
+    - maxsessions 10
+    - clientaliveinterval 15
+    - clientalivecountmax 3
+    - maxstartups 10:30:60
+    - permitrootlogin no
+    - permitemptypasswords no
+    - hostbasedauthentication no
+    - ignorerhosts yes
+    - permituserenvironment no
+    - loglevel INFO
+    - banner /etc/issue.net
+    - allowgroups ubuntu
+    - ciphers aes256-gcm@openssh.com,aes256-ctr
+    - macs hmac-sha2-512-etm@openssh.com
+    - kexalgorithms curve25519-sha256
+ssh_files:
+  files:
+    - {<<: *key, path: /etc/ssh/sshd_config}
+sudo_rules:
+  stdout_lines:
+    - "Defaults use_pty"
+    - 'Defaults logfile="/var/log/sudo.log"'
+    - "Defaults timestamp_timeout=5"
+su_rule:
+  stdout_lines: ["auth required pam_wheel.so use_uid group=sugroup"]
+login_defs:
+  stdout_lines: ["PASS_MAX_DAYS 365", "PASS_MIN_DAYS 1", "PASS_WARN_AGE 7", "UID_MIN 1000", "UMASK 027", "ENCRYPT_METHOD YESCRYPT"]
+useradd_defaults:
+  stdout_lines: [GROUP=100, INACTIVE=45, SHELL=/bin/bash]
+pwquality:
+  stdout_lines: ["minlen = 14", "minclass = 4", "difok = 2", "maxrepeat = 3", "maxsequence = 3", "dictcheck=1", "enforce_for_root"]
+faillock:
+  stdout_lines: ["deny = 5", "unlock_time = 900"]
+pwhistory:
+  stdout_lines: ["remember = 24", "enforce_for_root"]
+pam_lines:
+  stdout_lines:
+    - "/etc/pam.d/common-auth:auth required pam_faillock.so"
+    - "/etc/pam.d/common-password:password requisite pam_pwquality.so"
+    - "/etc/pam.d/common-password:password requisite pam_pwhistory.so"
+    - "/etc/pam.d/common-password:password sufficient pam_unix.so yescrypt"
+shell_settings:
+  stdout_lines:
+    - "/etc/profile.d/tmout.sh:TMOUT=900"
+root_umask:
+  stdout_lines: []
+passwd:
+  stdout_lines:
+    - root:x:0:0:root:/root:/bin/bash
+    - owner:x:1000:1000::/home/owner:/bin/bash
+group_file:
+  stdout_lines: ["root:x:0:", "sugroup:x:1001:"]
+shells:
+  stdout_lines: [/bin/sh, /bin/bash]
+shadow:
+  stdout_lines:
+    - "root:20000:1:365:7:45:LOCKED"
+    - "owner:20430:1:365:7:30:SET"

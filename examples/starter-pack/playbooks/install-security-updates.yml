@@ -1,0 +1,83 @@
+- name: Install the waiting updates
+  hosts: all
+  gather_facts: true
+  vars:
+    update_scope: security
+  tasks:
+    - name: Check that this server runs Debian, Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['os_family'] == 'Debian' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Debian, Ubuntu and RHEL-family servers (8 or later).
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the choice of updates
+      ansible.builtin.assert:
+        that:
+          - update_scope in ['security', 'all']
+        fail_msg: "Which updates must be security or all, not {{ update_scope }}."
+        quiet: true
+
+    - name: Debian and Ubuntu
+      when: ansible_facts['os_family'] == 'Debian'
+      become: true
+      block:
+        # A dry run does not refresh the lists; apt-daily.timer refreshes them every day.
+        - name: Refresh the package lists
+          ansible.builtin.apt:
+            update_cache: true
+          changed_when: false
+
+        - name: Install all updates
+          ansible.builtin.apt:
+            upgrade: safe
+          when: update_scope == 'all'
+
+        # Only simulates (apt-get -s), so it may run in a dry run too.
+        - name: Find the security updates waiting
+          ansible.builtin.command:
+            argv: [apt-get, --simulate, --quiet, upgrade]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          register: apt_simulated
+          when: update_scope == 'security'
+
+        - name: Note the security updates waiting
+          ansible.builtin.set_fact:
+            security_waiting: >-
+              {{ apt_simulated.stdout_lines | select('match', '^Inst ') | select('search', '-security') | list }}
+          when: update_scope == 'security'
+
+        - name: Say which security updates a real run would install
+          ansible.builtin.debug:
+            msg: "{{ security_waiting | length }} security updates would be installed: {{ security_waiting | map('split', ' ') | map(attribute=1) | join(', ') }}"
+          changed_when: true
+          when: update_scope == 'security' and security_waiting | length > 0 and ansible_check_mode
+
+        - name: Make sure the security update tool is installed
+          ansible.builtin.apt:
+            name: unattended-upgrades
+            state: present
+          when: update_scope == 'security' and security_waiting | length > 0 and not ansible_check_mode
+
+        - name: Install the security updates
+          ansible.builtin.command:
+            argv: [unattended-upgrade]
+          changed_when: true
+          when: update_scope == 'security' and security_waiting | length > 0 and not ansible_check_mode
+
+    - name: RHEL family
+      when: ansible_facts['os_family'] == 'RedHat'
+      become: true
+      block:
+        - name: Install the updates
+          ansible.builtin.dnf:
+            name: "*"
+            state: latest
+            update_only: true
+            security: "{{ update_scope == 'security' }}"

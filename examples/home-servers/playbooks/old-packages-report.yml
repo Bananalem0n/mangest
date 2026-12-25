@@ -1,0 +1,109 @@
+- name: Report old kernels and packages no longer needed
+  hosts: all
+  gather_facts: true
+  vars:
+    keep_kernels: 2
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the number of kernels to keep
+      ansible.builtin.assert:
+        that:
+          - keep_kernels | int >= 2
+          - keep_kernels | int <= 5
+        fail_msg: "Kernels to keep must be a whole number from 2 to 5, not {{ keep_kernels }}."
+        quiet: true
+
+    - name: Note the system and the kernel it runs
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+        running_kernel: "{{ ansible_facts['kernel'] }}"
+
+    # Every step below only reads, so they all run in a dry run too.
+    - name: Ubuntu
+      when: ubuntu | bool
+      become: true
+      block:
+        - name: Find what a clean-up would remove
+          ansible.builtin.command:
+            argv: [apt-get, --simulate, --quiet, autoremove]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          register: apt_autoremove
+
+        - name: List the kernels installed
+          ansible.builtin.command:
+            argv: [dpkg-query, --show, "--showformat=${Package} ${db:Status-Abbrev}\\n", "linux-image-[0-9]*"]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: apt_kernels
+
+    - name: RHEL family
+      when: not ubuntu | bool
+      become: true
+      block:
+        - name: Find the packages no longer needed
+          ansible.builtin.command:
+            argv: [dnf, repoquery, --unneeded, --quiet, --queryformat, "%{name}-%{version}-%{release}.%{arch}"]
+          check_mode: false
+          changed_when: false
+          register: dnf_unneeded
+
+        - name: List the kernels installed
+          ansible.builtin.command:
+            argv: [dnf, repoquery, --installed, --installonly, --quiet, --queryformat, "%{name}-%{version}-%{release}.%{arch}"]
+          check_mode: false
+          changed_when: false
+          register: dnf_kernels
+
+        - name: List the kernels beyond the newest to keep
+          ansible.builtin.command:
+            argv: [dnf, repoquery, --installed, --installonly, "--latest-limit=-{{ keep_kernels | int }}", --quiet,
+                   --queryformat, "%{name}-%{version}-%{release}.%{arch}"]
+          check_mode: false
+          changed_when: false
+          register: dnf_old_kernels
+
+    - name: Weigh what a clean-up would remove
+      tags: [judge]
+      vars:
+        apt_removals: "{{ apt_autoremove.stdout_lines | default([]) | select('match', 'Remv ') | map('split', ' ') | map(attribute=1) | list }}"
+        apt_installed_kernels: "{{ apt_kernels.stdout_lines | default([]) | select('match', '\\S+ ii') | map('split') | map('first') | list }}"
+        # Never the kernel that runs: dnf refuses to remove it, and the server needs it until it restarts.
+        dnf_old: "{{ dnf_old_kernels.stdout_lines | default([]) | select | reject('search', running_kernel) | list }}"
+        dnf_removals: "{{ (dnf_unneeded.stdout_lines | default([]) | select | list) + dnf_old }}"
+      ansible.builtin.set_fact:
+        removals: "{{ (apt_removals if ubuntu | bool else dnf_removals) | unique | list }}"
+        old_kernels: "{{ (apt_removals | select('match', 'linux-(image|modules|headers)-') | list) if ubuntu | bool else dnf_old }}"
+        kernels: "{{ apt_installed_kernels if ubuntu | bool else dnf_kernels.stdout_lines | default([]) | select('match', 'kernel-core-|kernel-[0-9]') | list }}"
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg:
+          - >-
+            {{ ('NOT MET: nothing is left to clean up: ' ~ removals | length ~ ' packages would be removed: ' ~ removals | join(', ') ~ ' [clean-up]')
+               if removals else 'met: nothing is left to clean up' }}
+          - >-
+            {{ ('NOT MET: no old kernel is left: ' ~ old_kernels | join(', ') ~ ' [old-kernels]') if old_kernels else 'met: no old kernel is left' }}
+            (installed: {{ kernels | join(', ') or 'none found' }}; running: {{ running_kernel }})
+          - "not checked: configuration files that removed packages left behind"
+
+    - name: Fail when there is something to clean up
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ removals | length }} packages on {{ inventory_hostname }} are no longer needed. Run "Remove old kernels and unneeded packages"
+          as a dry run to see what it would do.
+      when: removals | length > 0

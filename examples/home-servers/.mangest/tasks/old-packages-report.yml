@@ -1,0 +1,16 @@
+name: Old kernels and unneeded packages
+summary: List the old kernels and the packages nothing needs any more, which a clean-up would remove. Changes nothing.
+guidance: |-
+  It lists what a clean-up would remove (apt autoremove on Ubuntu; dnf's unneeded packages and the kernels beyond the newest on RHEL-family systems), and the kernels installed.
+  The kernel the server runs is never on the list, even when it is not one of the newest.
+  The run fails when there is something to remove, so it can be marked as a standard. "Remove old kernels and unneeded packages" does the clean-up.
+  Needs a server user that may use sudo.
+playbook: playbooks/old-packages-report.yml
+changes_servers: false
+timeout_seconds: 900
+fields:
+  - variable: keep_kernels
+    label: Kernels to keep
+    kind: number
+    default: 2
+    help: RHEL-family systems only. A whole number from 2 to 5, the newest kernels to keep. On Ubuntu, apt decides which kernels stay.

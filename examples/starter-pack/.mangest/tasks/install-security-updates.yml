@@ -1,0 +1,19 @@
+name: Install security updates
+summary: Install the waiting updates on each server, security updates only or all of them.
+guidance: |-
+  Run it as a dry run first: it says how many updates each server would get and changes nothing.
+  Security only is the careful choice. All updates also brings new versions of programs, which now and then behave differently.
+  Some updates need a restart to take effect. Run "Restart if an update needs it" afterwards.
+  A dry run uses the package lists the server already has; Debian and Ubuntu refresh them every day by themselves.
+  On RHEL-family systems, security only needs security notices from the package source: Red Hat, Rocky and Alma have them, CentOS Stream does not, so there it installs nothing.
+  Needs a server user that may use sudo.
+playbook: playbooks/install-security-updates.yml
+changes_servers: true
+timeout_seconds: 3600
+fields:
+  - variable: update_scope
+    label: Which updates
+    kind: choice
+    choices: [security, all]
+    default: security
+    help: security installs only the updates that fix security problems. all installs every waiting update.

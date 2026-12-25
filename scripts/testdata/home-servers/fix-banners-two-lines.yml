@@ -1,0 +1,6 @@
+# A warning of two lines is refused (control character).
+# playbook: cis-fix-banners
+# rc: 2
+# expect: The warning must be one line
+os_id: ubuntu
+banner_text: "Authorized use only.\nSecond line."

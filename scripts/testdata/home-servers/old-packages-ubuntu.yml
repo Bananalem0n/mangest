@@ -1,0 +1,20 @@
+# An Ubuntu server with one old kernel and a leftover library.
+# playbook: old-packages-report
+# rc: 2
+# expect: NOT MET: nothing is left to clean up: 3 packages would be removed: linux-image-7.0.0-1-aws, linux-modules-7.0.0-1-aws, libfoo1 [clean-up]
+# expect: NOT MET: no old kernel is left: linux-image-7.0.0-1-aws, linux-modules-7.0.0-1-aws [old-kernels]
+# expect: (installed: linux-image-7.0.0-1-aws, linux-image-7.0.0-2-aws; running: 7.0.0-2-aws)
+ubuntu: true
+running_kernel: 7.0.0-2-aws
+apt_autoremove:
+  stdout_lines:
+    - "Reading package lists..."
+    - "Remv linux-image-7.0.0-1-aws [7.0.0-1.1]"
+    - "Remv linux-modules-7.0.0-1-aws [7.0.0-1.1]"
+    - "Remv libfoo1 [1.2-3]"
+apt_kernels:
+  rc: 0
+  stdout_lines:
+    - "linux-image-7.0.0-1-aws ii "
+    - "linux-image-7.0.0-2-aws ii "
+    - "linux-image-6.8.0-1-aws rc "

@@ -1,0 +1,258 @@
+# An Ubuntu server with a few problems: a home folder open to all, a
+# world-writable file, a folder without the sticky bit, an unowned file,
+# two accounts sharing an id, an empty password, a member in shadow.
+# playbook: cis-check-files-accounts
+# rc: 2
+# expect: met: /etc/passwd is 0644 or tighter, owned by root:root: it is 0644 root:root
+# expect: met: /etc/shadow is 0640 or tighter, owned by root:root|shadow: it is 0640 root:shadow
+# expect: NOT MET: /etc/gshadow- is 0640 or tighter, owned by root:root|shadow: it is 0644 root:shadow [account-file-rights]
+# expect: NOT MET: owner's home folder is 0750 or tighter and theirs: it is 0755 owner [home-folders]
+# expect: met: ubuntu's home folder is 0750 or tighter and theirs: it is 0750 ubuntu
+# expect: NOT MET: No file is writable by everyone: /opt/app/run.sh (the scan stopped after 200 findings) [world-writable-files]
+# expect: NOT MET: Every folder writable by everyone has the sticky bit: /var/drop (the scan stopped after 200 findings) [world-writable-folders]
+# expect: NOT MET: Every file has an owner and a group that exist: /home/owner/old.tar, /home/owner/a, /home/owner/b
+# expect: met: Every account keeps its password in /etc/shadow
+# expect: NOT MET: No account has an empty password: guest has [empty-passwords]
+# expect: NOT MET: No two accounts share a user id: 1000 [duplicate-uids]
+# expect: met: No two groups share a name
+# expect: NOT MET: The shadow group has no members: backup [shadow-group]
+# expect: not checked: Programs that run with their owner's or group's rights (SUID, SGID): review them by hand
+# expect: of the checks are not met on localhost: account-file-rights, home-folders, world-writable-files, world-writable-folders, unowned-files, empty-passwords, duplicate-uids, shadow-group.
+# expect: met: Every account's group exists
+_f: &f {exists: true, rusr: true, wusr: true, xusr: false, rgrp: true, wgrp: false, xgrp: false, roth: false, woth: false, xoth: false, isuid: false, isgid: false, pw_name: root, gr_name: root}
+ubuntu: true
+account_stats:
+  results:
+    - {item: {path: /etc/passwd, most: "0644", groups: [root]}, stat: {<<: *f, mode: "0644", roth: true}}
+    - {item: {path: /etc/shadow, most: "0640", groups: [root, shadow]}, stat: {<<: *f, mode: "0640", gr_name: shadow}}
+    - {item: {path: /etc/gshadow-, most: "0640", groups: [root, shadow]}, stat: {<<: *f, mode: "0644", gr_name: shadow, roth: true}}
+    - {item: {path: /etc/security/opasswd, most: "0600", groups: [root]}, stat: {exists: false}}
+passwd:
+  stdout_lines:
+    - root:x:0:0:root:/root:/bin/bash
+    - backup:x:34:34:backup:/var/backups:/usr/sbin/nologin
+    - ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash
+    - owner:x:1000:1001::/home/owner:/bin/bash
+    - guest:x:1002:1002::/home/guest:/usr/sbin/nologin
+group_file:
+  stdout_lines:
+    - "root:x:0:"
+    - "backup:x:34:"
+    - "shadow:x:42:backup"
+    - "ubuntu:x:1000:"
+    - "owner:x:1001:"
+    - "guest:x:1002:"
+shadow:
+  stdout_lines: ["root:LOCKED", "backup:LOCKED", "ubuntu:LOCKED", "owner:SET", "guest:EMPTY"]
+home_stats:
+  results:
+    - item: ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash
+      stat: {<<: *f, mode: "0750", xusr: true, xgrp: true, pw_name: ubuntu}
+    - item: owner:x:1000:1001::/home/owner:/bin/bash
+      stat: {<<: *f, mode: "0755", xusr: true, xgrp: true, roth: true, xoth: true, pw_name: owner}
+scan:
+  stdout_lines:
+    - world-writable file /opt/app/run.sh
+    - world-writable folder without the sticky bit /var/drop
+    - unowned /home/owner/old.tar
+    - unowned /home/owner/a
+    - unowned /home/owner/b
+    - unowned /home/owner/c
+    - unowned /home/owner/d
+    - unowned /home/owner/e
+    - unowned /home/owner/f
+    - unowned /home/owner/g
+    - unowned /home/owner/h
+    - unowned /home/owner/i
+    - unowned /home/owner/j
+    - unowned /home/owner/k
+    - unowned /home/owner/l
+    - unowned /home/owner/m
+    - unowned /home/owner/n
+    - unowned /home/owner/o
+    - unowned /home/owner/p
+    - unowned /home/owner/q
+    - unowned /home/owner/r
+    - unowned /home/owner/s
+    - unowned /home/owner/t
+    - unowned /home/owner/u
+    - unowned /home/owner/v
+    - unowned /home/owner/w
+    - unowned /home/owner/x
+    - unowned /home/owner/y
+    - unowned /home/owner/z
+    - unowned /home/owner/aa
+    - unowned /home/owner/ab
+    - unowned /home/owner/ac
+    - unowned /home/owner/ad
+    - unowned /home/owner/ae
+    - unowned /home/owner/af
+    - unowned /home/owner/ag
+    - unowned /home/owner/ah
+    - unowned /home/owner/ai
+    - unowned /home/owner/aj
+    - unowned /home/owner/ak
+    - unowned /home/owner/al
+    - unowned /home/owner/am
+    - unowned /home/owner/an
+    - unowned /home/owner/ao
+    - unowned /home/owner/ap
+    - unowned /home/owner/aq
+    - unowned /home/owner/ar
+    - unowned /home/owner/as
+    - unowned /home/owner/at
+    - unowned /home/owner/au
+    - unowned /home/owner/av
+    - unowned /home/owner/aw
+    - unowned /home/owner/ax
+    - unowned /home/owner/ay
+    - unowned /home/owner/az
+    - unowned /home/owner/ba
+    - unowned /home/owner/bb
+    - unowned /home/owner/bc
+    - unowned /home/owner/bd
+    - unowned /home/owner/be
+    - unowned /home/owner/bf
+    - unowned /home/owner/bg
+    - unowned /home/owner/bh
+    - unowned /home/owner/bi
+    - unowned /home/owner/bj
+    - unowned /home/owner/bk
+    - unowned /home/owner/bl
+    - unowned /home/owner/bm
+    - unowned /home/owner/bn
+    - unowned /home/owner/bo
+    - unowned /home/owner/bp
+    - unowned /home/owner/bq
+    - unowned /home/owner/br
+    - unowned /home/owner/bs
+    - unowned /home/owner/bt
+    - unowned /home/owner/bu
+    - unowned /home/owner/bv
+    - unowned /home/owner/bw
+    - unowned /home/owner/bx
+    - unowned /home/owner/by
+    - unowned /home/owner/bz
+    - unowned /home/owner/ca
+    - unowned /home/owner/cb
+    - unowned /home/owner/cc
+    - unowned /home/owner/cd
+    - unowned /home/owner/ce
+    - unowned /home/owner/cf
+    - unowned /home/owner/cg
+    - unowned /home/owner/ch
+    - unowned /home/owner/ci
+    - unowned /home/owner/cj
+    - unowned /home/owner/ck
+    - unowned /home/owner/cl
+    - unowned /home/owner/cm
+    - unowned /home/owner/cn
+    - unowned /home/owner/co
+    - unowned /home/owner/cp
+    - unowned /home/owner/cq
+    - unowned /home/owner/cr
+    - unowned /home/owner/cs
+    - unowned /home/owner/ct
+    - unowned /home/owner/cu
+    - unowned /home/owner/cv
+    - unowned /home/owner/cw
+    - unowned /home/owner/cx
+    - unowned /home/owner/cy
+    - unowned /home/owner/cz
+    - unowned /home/owner/da
+    - unowned /home/owner/db
+    - unowned /home/owner/dc
+    - unowned /home/owner/dd
+    - unowned /home/owner/de
+    - unowned /home/owner/df
+    - unowned /home/owner/dg
+    - unowned /home/owner/dh
+    - unowned /home/owner/di
+    - unowned /home/owner/dj
+    - unowned /home/owner/dk
+    - unowned /home/owner/dl
+    - unowned /home/owner/dm
+    - unowned /home/owner/dn
+    - unowned /home/owner/do
+    - unowned /home/owner/dp
+    - unowned /home/owner/dq
+    - unowned /home/owner/dr
+    - unowned /home/owner/ds
+    - unowned /home/owner/dt
+    - unowned /home/owner/du
+    - unowned /home/owner/dv
+    - unowned /home/owner/dw
+    - unowned /home/owner/dx
+    - unowned /home/owner/dy
+    - unowned /home/owner/dz
+    - unowned /home/owner/ea
+    - unowned /home/owner/eb
+    - unowned /home/owner/ec
+    - unowned /home/owner/ed
+    - unowned /home/owner/ee
+    - unowned /home/owner/ef
+    - unowned /home/owner/eg
+    - unowned /home/owner/eh
+    - unowned /home/owner/ei
+    - unowned /home/owner/ej
+    - unowned /home/owner/ek
+    - unowned /home/owner/el
+    - unowned /home/owner/em
+    - unowned /home/owner/en
+    - unowned /home/owner/eo
+    - unowned /home/owner/ep
+    - unowned /home/owner/eq
+    - unowned /home/owner/er
+    - unowned /home/owner/es
+    - unowned /home/owner/et
+    - unowned /home/owner/eu
+    - unowned /home/owner/ev
+    - unowned /home/owner/ew
+    - unowned /home/owner/ex
+    - unowned /home/owner/ey
+    - unowned /home/owner/ez
+    - unowned /home/owner/fa
+    - unowned /home/owner/fb
+    - unowned /home/owner/fc
+    - unowned /home/owner/fd
+    - unowned /home/owner/fe
+    - unowned /home/owner/ff
+    - unowned /home/owner/fg
+    - unowned /home/owner/fh
+    - unowned /home/owner/fi
+    - unowned /home/owner/fj
+    - unowned /home/owner/fk
+    - unowned /home/owner/fl
+    - unowned /home/owner/fm
+    - unowned /home/owner/fn
+    - unowned /home/owner/fo
+    - unowned /home/owner/fp
+    - unowned /home/owner/fq
+    - unowned /home/owner/fr
+    - unowned /home/owner/fs
+    - unowned /home/owner/ft
+    - unowned /home/owner/fu
+    - unowned /home/owner/fv
+    - unowned /home/owner/fw
+    - unowned /home/owner/fx
+    - unowned /home/owner/fy
+    - unowned /home/owner/fz
+    - unowned /home/owner/ga
+    - unowned /home/owner/gb
+    - unowned /home/owner/gc
+    - unowned /home/owner/gd
+    - unowned /home/owner/ge
+    - unowned /home/owner/gf
+    - unowned /home/owner/gg
+    - unowned /home/owner/gh
+    - unowned /home/owner/gi
+    - unowned /home/owner/gj
+    - unowned /home/owner/gk
+    - unowned /home/owner/gl
+    - unowned /home/owner/gm
+    - unowned /home/owner/gn
+    - unowned /home/owner/go
+    - unowned /home/owner/gp
+    - unowned /home/owner/gq
+    - unowned /home/owner/gr
+    - unowned /home/owner/gs

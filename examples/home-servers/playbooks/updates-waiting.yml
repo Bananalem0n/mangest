@@ -1,0 +1,156 @@
+- name: Report the updates that wait and whether a restart is needed
+  hosts: all
+  gather_facts: true
+  vars:
+    fail_on: security
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the choice
+      ansible.builtin.assert:
+        that:
+          - fail_on in ['security', 'all']
+        fail_msg: "Fail on must be security or all, not {{ fail_on }}."
+        quiet: true
+
+    - name: Note the system
+      ansible.builtin.set_fact:
+        ubuntu: "{{ ansible_facts['distribution'] == 'Ubuntu' }}"
+
+    # Every step below only reads, so they all run in a dry run too. Ubuntu
+    # uses the package lists the server already has (refreshed every day).
+    - name: Ubuntu
+      when: ubuntu | bool
+      become: true
+      block:
+        - name: Find the updates waiting
+          ansible.builtin.command:
+            argv: [apt-get, --simulate, --quiet, dist-upgrade]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          register: apt_simulated
+
+        - name: Look for the restart flag
+          ansible.builtin.command:
+            argv: [cat, /var/run/reboot-required.pkgs]
+          check_mode: false
+          changed_when: false
+          failed_when: false
+          register: reboot_pkgs
+
+        - name: Look for the restart flag itself
+          ansible.builtin.stat:
+            path: /var/run/reboot-required
+          register: reboot_flag
+
+    - name: RHEL family
+      when: not ubuntu | bool
+      become: true
+      block:
+        - name: Find the updates waiting
+          ansible.builtin.command:
+            argv: [dnf, check-update, --quiet]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          # 100 means updates are waiting, 0 means none.
+          failed_when: dnf_updates.rc not in [0, 100]
+          register: dnf_updates
+
+        - name: Find the security updates waiting
+          ansible.builtin.command:
+            argv: [dnf, updateinfo, list, --updates, --security, --quiet]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          register: dnf_security
+
+        - name: Ask whether a restart is needed
+          ansible.builtin.command:
+            argv: [dnf, needs-restarting, --reboothint]
+          environment:
+            LC_ALL: C
+          check_mode: false
+          changed_when: false
+          # rc 1 also means "no such command" when the plugin is missing; the text tells them apart.
+          failed_when: >-
+            needs_restarting.rc not in [0, 1] or
+            (needs_restarting.rc == 1 and 'Reboot is required' not in needs_restarting.stdout)
+          register: needs_restarting
+
+    - name: Weigh the updates
+      tags: [judge]
+      vars:
+        apt_lines: "{{ apt_simulated.stdout_lines | default([]) | select('match', 'Inst ') | list }}"
+        apt_names: "{{ apt_lines | map('split', ' ') | map(attribute=1) | list }}"
+        apt_security: "{{ apt_lines | select('search', '-security') | map('split', ' ') | map(attribute=1) | list }}"
+        # Lines of "name.arch  version  repository", until a section such as "Obsoleting Packages".
+        dnf_names: |-
+          {%- set ns = namespace(out=[], stop=false) -%}
+          {%- for line in dnf_updates.stdout_lines | default([]) -%}
+          {%- if line is match('[A-Z][a-z]+ [A-Z]') -%}{%- set ns.stop = true -%}{%- endif -%}
+          {%- if not ns.stop and line.split() | length == 3 -%}{%- set ns.out = ns.out + [line.split()[0]] -%}{%- endif -%}
+          {%- endfor -%}
+          {{ ns.out }}
+        dnf_security_names: "{{ dnf_security.stdout_lines | default([]) | map('split') | selectattr('2', 'defined') | map(attribute=2) | unique | list }}"
+        names: "{{ apt_names if ubuntu | bool else dnf_names }}"
+        security: "{{ apt_security if ubuntu | bool else dnf_security_names }}"
+        restart: "{{ reboot_flag.stat.exists if ubuntu | bool else needs_restarting.rc == 1 }}"
+        restart_for: "{{ reboot_pkgs.stdout_lines | default([]) | unique | list if ubuntu | bool else [] }}"
+        others: "{{ names | length - security | length }}"
+      ansible.builtin.set_fact:
+        checks:
+          - id: security-updates
+            state: "{{ 'not met' if security else 'met' }}"
+            text: "No security update waits{{ (': ' ~ security | length ~ ' do: ' ~ security | join(', ')) if security else '' }}"
+          - id: all-updates
+            state: "{{ ('not met' if names else 'met') if fail_on == 'all' else 'not checked' }}"
+            text: >-
+              {{ 'No update waits' ~ ((': ' ~ names | length ~ ' do: ' ~ names | join(', ')) if names else '') if fail_on == 'all'
+                 else others ~ ' other updates wait; they do not fail this task (choose all to count them)' }}
+          - id: restart
+            state: "{{ 'not met' if restart | bool else 'met' }}"
+            text: "No restart is needed{{ (': one is' ~ ((', for ' ~ restart_for | join(', ')) if restart_for else '')) if restart | bool else '' }}"
+
+    - name: Put the findings in one list
+      tags: [judge]
+      vars:
+        accepted: "{{ (cis_accepted | default({})).keys() | list }}"
+      ansible.builtin.set_fact:
+        not_met: "{{ checks | selectattr('state', 'equalto', 'not met') | rejectattr('id', 'in', accepted) | list }}"
+        report: |-
+          {%- set ns = namespace(lines=[]) -%}
+          {%- for c in checks if c.state == 'met' -%}{%- set ns.lines = ns.lines + ['met: ' ~ c.text] -%}{%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id in accepted -%}
+          {%- set ns.lines = ns.lines + ['met, accepted difference on this server: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not met' and c.id not in accepted -%}
+          {%- set ns.lines = ns.lines + ['NOT MET: ' ~ c.text ~ ' [' ~ c.id ~ ']'] -%}
+          {%- endfor -%}
+          {%- for c in checks if c.state == 'not checked' -%}{%- set ns.lines = ns.lines + ['not checked: ' ~ c.text] -%}{%- endfor -%}
+          {{ ns.lines }}
+
+    - name: Say what is met, what is not, and what was not checked
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ report }}"
+
+    - name: Fail when something is not met
+      tags: [judge]
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }} has updates waiting or needs a restart: {{ not_met | map(attribute='id') | join(', ') }}.
+          Run "Install security updates", then "Restart if an update needs it".
+      when: not_met | length > 0

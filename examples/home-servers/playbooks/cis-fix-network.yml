@@ -1,0 +1,128 @@
+- name: Set the kernel network values of CIS Level 1
+  hosts: all
+  gather_facts: true
+  vars:
+    forwarding: leave
+    settings_file: /etc/sysctl.d/60-mangest-cis-network.conf
+    newline: "\n"
+    # Never net.ipv4.conf.*.rp_filter: VPN tunnels need loose filtering (2), and the
+    # benchmark's 1 would break it. The check task reports 2 as an accepted difference.
+    network_values:
+      net.ipv4.conf.all.send_redirects: "0"
+      net.ipv4.conf.default.send_redirects: "0"
+      net.ipv4.icmp_ignore_bogus_error_responses: "1"
+      net.ipv4.icmp_echo_ignore_broadcasts: "1"
+      net.ipv4.conf.all.accept_redirects: "0"
+      net.ipv4.conf.default.accept_redirects: "0"
+      net.ipv6.conf.all.accept_redirects: "0"
+      net.ipv6.conf.default.accept_redirects: "0"
+      net.ipv4.conf.all.secure_redirects: "0"
+      net.ipv4.conf.default.secure_redirects: "0"
+      net.ipv4.conf.all.accept_source_route: "0"
+      net.ipv4.conf.default.accept_source_route: "0"
+      net.ipv6.conf.all.accept_source_route: "0"
+      net.ipv6.conf.default.accept_source_route: "0"
+      net.ipv4.conf.all.log_martians: "1"
+      net.ipv4.conf.default.log_martians: "1"
+      net.ipv4.tcp_syncookies: "1"
+      net.ipv6.conf.all.accept_ra: "0"
+      net.ipv6.conf.default.accept_ra: "0"
+    # Only with the choice "off": a container runtime and a VPN router need forwarding on.
+    forwarding_values:
+      net.ipv4.ip_forward: "0"
+      net.ipv6.conf.all.forwarding: "0"
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the forwarding choice
+      ansible.builtin.assert:
+        that:
+          - forwarding in ['leave', 'off']
+        fail_msg: "Forwarding must be leave or off, not {{ forwarding }}."
+        quiet: true
+
+    - name: Note the values to set
+      tags: [judge]
+      ansible.builtin.set_fact:
+        wanted: "{{ network_values | combine(forwarding_values if forwarding == 'off' else {}) }}"
+
+    # Only reads the kernel's values, so it runs in a dry run too.
+    - name: Read the values the kernel uses now
+      ansible.builtin.command:
+        argv: "{{ ['sysctl', '-e'] + wanted.keys() | list }}"
+      check_mode: false
+      changed_when: false
+      register: before
+
+    - name: Weigh what would change
+      tags: [judge]
+      vars:
+        k: "{{ dict(before.stdout_lines | select('search', ' = ') | map('split', ' = ', 1)) }}"
+      ansible.builtin.set_fact:
+        to_change: |-
+          {%- set ns = namespace(out=[]) -%}
+          {%- for key, want in wanted.items() if key in k and k[key] != want -%}
+          {%- set ns.out = ns.out + [key ~ ' from ' ~ k[key] ~ ' to ' ~ want] -%}
+          {%- endfor -%}
+          {{ ns.out }}
+        not_here: "{{ wanted.keys() | reject('in', k) | list }}"
+
+    - name: Say what a real run would change
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ ['These values would change:'] + to_change if to_change else ['The kernel already uses every value.'] }}"
+      changed_when: to_change | length > 0
+      when: ansible_check_mode
+
+    - name: Say which values this system does not have
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "Not on this system, so left out of the check (IPv6 may be off): {{ not_here | join(', ') }}"
+      when: not_here | length > 0
+
+    - name: Write the values to their own settings file
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ settings_file }}"
+        content: |
+          # Written by mangest: CIS Level 1 network values. Change the task, not this file.
+          # Reverse-path filtering (rp_filter) is left out on purpose: VPN tunnels need it loose (2).
+          {{ wanted | dict2items | map(attribute='key') | zip(wanted | dict2items | map(attribute='value')) | map('join', ' = ') | join(newline) }}
+        owner: root
+        group: root
+        mode: "0644"
+      register: settings
+
+    # -e skips values this kernel does not have, such as IPv6 ones when IPv6 is off.
+    - name: Make the kernel use the values in that file now
+      become: true
+      ansible.builtin.command:
+        argv: [sysctl, -e, -p, "{{ settings_file }}"]
+      changed_when: to_change | length > 0
+      when: not ansible_check_mode and (settings is changed or to_change | length > 0)
+
+    - name: Read the values again
+      ansible.builtin.command:
+        argv: "{{ ['sysctl', '-e'] + wanted.keys() | list }}"
+      changed_when: false
+      register: after
+      when: not ansible_check_mode
+
+    - name: Check that the kernel uses every value
+      vars:
+        k: "{{ dict(after.stdout_lines | select('search', ' = ') | map('split', ' = ', 1)) }}"
+      ansible.builtin.assert:
+        that:
+          - wanted | dict2items | selectattr('key', 'in', k) | map(attribute='key') | map('extract', k) | list
+            == wanted | dict2items | selectattr('key', 'in', k) | map(attribute='value') | list
+        fail_msg: "The kernel on {{ inventory_hostname }} does not use every value of {{ settings_file }}. Something else sets them; look in /etc/sysctl.d and /etc/sysctl.conf."
+        quiet: true
+      when: not ansible_check_mode

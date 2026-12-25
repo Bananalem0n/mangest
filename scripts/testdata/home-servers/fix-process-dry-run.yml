@@ -1,0 +1,13 @@
+# A dry run on a server with a stricter ptrace scope (2) and setuid core
+# dumps on: the scope is kept, suid_dumpable would change.
+# playbook: cis-fix-process-hardening
+# rc: 0
+# mode: check
+# expect: fs.suid_dumpable from 2 to 0
+# expect: changed=1
+# absent: ptrace_scope from
+before:
+  stdout_lines:
+    - kernel.randomize_va_space = 2
+    - kernel.yama.ptrace_scope = 2
+    - fs.suid_dumpable = 2

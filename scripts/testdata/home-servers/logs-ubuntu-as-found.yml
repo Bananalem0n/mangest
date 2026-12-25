@@ -1,0 +1,55 @@
+# web-1 as found: journald and rsyslog run with Ubuntu's defaults
+# (ForwardToSyslog=yes only as a commented default), no AIDE, some apt
+# logs readable by all.
+# playbook: cis-check-logs
+# rc: 2
+# expect: met: journald runs
+# expect: met: journald keeps the journal on disk: Storage is auto, and /var/log/journal exists
+# expect: met: journald compresses large entries: Compress is yes
+# expect: met: journald hands its entries to rsyslog only when rsyslog runs: ForwardToSyslog is yes, rsyslog runs
+# expect: met: rsyslog makes log files 0640 or tighter: $FileCreateMode is 0640
+# expect: met: rsyslog takes no logs from other machines
+# expect: NOT MET: Log files under /var/log are closed to others: 644 root:root /var/log/apt/history.log, 644 root:root /var/log/dpkg.log [log-rights]
+# expect: NOT MET: AIDE is installed [aide-installed]
+# expect: NOT MET: AIDE has a database to compare with: there is none [aide-database]
+# expect: NOT MET: AIDE checks the files regularly: no timer or cron entry runs it [aide-regular]
+# expect: not checked: auditd and its rules (Level 2 for the most part)
+# expect: of the checks are not met on localhost: log-rights, aide-installed, aide-database, aide-regular.
+installed: [rsyslog, systemd]
+log_units:
+  stdout: |-
+    Id=systemd-journald.service
+    ActiveState=active
+    UnitFileState=static
+    Id=rsyslog.service
+    ActiveState=active
+    UnitFileState=enabled
+    Id=systemd-journal-remote.socket
+    ActiveState=inactive
+    UnitFileState=
+    Id=systemd-journal-upload.service
+    ActiveState=inactive
+    UnitFileState=
+journald_conf:
+  rc: 0
+  stdout_lines:
+    - "# /etc/systemd/journald.conf"
+    - "[Journal]"
+    - "#Storage=auto"
+    - "#Compress=yes"
+    - "#ForwardToSyslog=yes"
+journal_dir:
+  stat: {exists: true}
+rsyslog_conf:
+  stdout_lines:
+    - "$FileCreateMode 0640"
+open_logs:
+  stdout_lines:
+    - 644 root:root /var/log/apt/history.log
+    - 644 root:root /var/log/dpkg.log
+aide_db:
+  results:
+    - {item: /var/lib/aide/aide.db, stat: {exists: false}}
+    - {item: /var/lib/aide/aide.db.gz, stat: {exists: false}}
+aide_runs:
+  stdout_lines: []

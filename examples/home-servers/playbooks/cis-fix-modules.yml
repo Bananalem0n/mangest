@@ -1,0 +1,82 @@
+- name: Switch off unused kernel modules as CIS Level 1 asks
+  hosts: all
+  gather_facts: true
+  vars:
+    usb_storage: true
+    settings_file: /etc/modprobe.d/60-mangest-cis.conf
+    newline: "\n"
+    # Kept on: squashfs (snap uses it on Ubuntu), overlay (podman), udf (Level 2).
+    fs_modules: [cramfs, freevxfs, hfs, hfsplus, jffs2]
+    net_modules: [dccp, tipc, rds, sctp]
+  tasks:
+    - name: Check that this server runs Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['distribution'] == 'Ubuntu' and ansible_facts['pkg_mgr'] == 'apt') or
+            (ansible_facts['os_family'] == 'RedHat' and ansible_facts['pkg_mgr'] == 'dnf')
+        fail_msg: >-
+          This task is for Ubuntu and RHEL-family servers (8 or later), such as AlmaLinux.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the USB drive choice
+      ansible.builtin.assert:
+        that:
+          - usb_storage | string | lower in ['true', 'false', 'yes', 'no']
+        fail_msg: "Switch off USB drives must be yes or no, not {{ usb_storage }}."
+        quiet: true
+
+    # Only reads the kernel's list, so it runs in a dry run too.
+    - name: Read the loaded modules
+      ansible.builtin.command:
+        argv: [cat, /proc/modules]
+      check_mode: false
+      changed_when: false
+      register: proc_modules
+
+    - name: Weigh what would change
+      tags: [judge]
+      ansible.builtin.set_fact:
+        modules: "{{ fs_modules + (['usb-storage'] if usb_storage | bool else []) + net_modules }}"
+        # The kernel lists usb-storage as usb_storage.
+        loaded: >-
+          {{ (fs_modules + (['usb-storage'] if usb_storage | bool else []) + net_modules) | map('replace', '-', '_')
+             | select('in', proc_modules.stdout_lines | map('split', ' ') | map('first') | list) | list }}
+
+    - name: Say which loaded modules a real run would unload
+      tags: [judge]
+      ansible.builtin.debug:
+        msg: "{{ 'These modules are loaded and would be unloaded: ' ~ loaded | join(', ') if loaded else 'None of these modules is loaded.' }}"
+      changed_when: loaded | length > 0
+      when: ansible_check_mode
+
+    # install ... /bin/false stops a load; blacklist stops a load by device alias.
+    - name: Write the modules to their own settings file
+      become: true
+      ansible.builtin.copy:
+        dest: "{{ settings_file }}"
+        content: |
+          # Written by mangest: CIS Level 1 unused modules. Change the task, not this file.
+          {% for m in modules %}
+          install {{ m }} /bin/false
+          blacklist {{ m }}
+          {% endfor %}
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Unload the modules that are loaded
+      become: true
+      ansible.builtin.command:
+        argv: [modprobe, -r, "{{ item }}"]
+      loop: "{{ loaded }}"
+      register: unloaded
+      changed_when: unloaded.rc == 0
+      # A module something uses cannot be unloaded; it goes at the next restart.
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Say which modules stay loaded until a restart
+      ansible.builtin.debug:
+        msg: "Still in use, so loaded until the next restart: {{ unloaded.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | join(', ') }}"
+      when: not ansible_check_mode and unloaded.results | default([]) | rejectattr('rc', 'equalto', 0) | list | length > 0

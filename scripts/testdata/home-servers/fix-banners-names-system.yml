@@ -1,0 +1,6 @@
+# A warning that names the system is refused.
+# playbook: cis-fix-banners
+# rc: 2
+# expect: or the system's name (almalinux)
+os_id: almalinux
+banner_text: "AlmaLinux server: authorized use only"

@@ -1,0 +1,41 @@
+
+DRY RUN ************************************************************************
+
+PLAY [Play forced] *************************************************************
+
+TASK [In a forced play] ********************************************************
+[WARNING]: Host 'h1' is using the discovered Python interpreter at '/opt/homebrew/bin/python3.14', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.21/reference_appendices/interpreter_discovery.html for more information.
+changed: [h1]
+[WARNING]: Host 'h2' is using the discovered Python interpreter at '/opt/homebrew/bin/python3.14', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.21/reference_appendices/interpreter_discovery.html for more information.
+changed: [h2]
+
+PLAY [Blocks] [CHECK MODE] *****************************************************
+
+TASK [In a forced block] *******************************************************
+changed: [h2]
+changed: [h1]
+
+TASK [Looped forced] ***********************************************************
+ok: [h1] => (item=1) => {
+    "msg": 1
+}
+ok: [h1] => (item=2) => {
+    "msg": 2
+}
+ok: [h2] => (item=1) => {
+    "msg": 1
+}
+ok: [h2] => (item=2) => {
+    "msg": 2
+}
+
+TASK [Odd ] [CHECK MODE] *******************************************************
+changed: [h2]
+changed: [h1]
+
+PLAY RECAP *********************************************************************
+h1                         : ok=4    changed=3    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+h2                         : ok=4    changed=3    unreachable=0    failed=0    skipped=0    rescued=0    ignored=0   
+
+
+DRY RUN ************************************************************************

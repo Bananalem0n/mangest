@@ -1,0 +1,15 @@
+name: Disk space report
+summary: Show how full each disk is, and fail when one is at or over a limit. Changes nothing.
+guidance: |-
+  It lists each disk with how much is used and how much is free. Memory disks, images and network shares are left out.
+  The run fails when a disk is at or over the limit, so a failed run means a disk needs room.
+  Marked as a standard, it shows which servers are running out of space.
+playbook: playbooks/disk-space-report.yml
+changes_servers: false
+timeout_seconds: 600
+fields:
+  - variable: fail_at_percent
+    label: Fail at percent used
+    kind: number
+    default: 85
+    help: A whole number from 1 to 100. The run fails when any disk is this full or fuller.

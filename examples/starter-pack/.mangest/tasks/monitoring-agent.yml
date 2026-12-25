@@ -1,0 +1,17 @@
+name: Monitoring agent installed and running
+summary: Install the Prometheus node exporter from the system's own packages and keep it running on one address.
+guidance: |-
+  The node exporter reports a server's CPU, memory, disk and network figures to a Prometheus server.
+  By default it answers only on the server itself (127.0.0.1:9100). Use another address only if your Prometheus server must reach it over the network, and keep that port closed to everyone else.
+  On Debian and Ubuntu the package comes with the system. On RHEL-family systems it comes from EPEL, which must be switched on first; without it the run fails at the install step.
+  This task decides how the agent starts, so options set elsewhere for it are not used.
+  Needs a server user that may use sudo.
+playbook: playbooks/monitoring-agent.yml
+changes_servers: true
+timeout_seconds: 1800
+fields:
+  - variable: listen_address
+    label: Listen address
+    kind: text
+    default: 127.0.0.1:9100
+    help: An address and a port, such as 127.0.0.1:9100. 127.0.0.1 means only the server itself can read it.

@@ -1,0 +1,24 @@
+# A RHEL-family server with two plain updates and no security ones,
+# checked with "all": the plain updates fail it. No restart needed.
+# playbook: updates-waiting
+# rc: 2
+# expect: met: No security update waits
+# expect: NOT MET: No update waits: 2 do: podman.x86_64, tzdata.noarch [all-updates]
+# expect: met: No restart is needed
+# absent: obsolete-thing
+ubuntu: false
+fail_on: all
+dnf_updates:
+  rc: 100
+  stdout_lines:
+    - ""
+    - "podman.x86_64                5:5.4.0-12.el10_0               appstream"
+    - "tzdata.noarch                2025c-1.el10                    baseos"
+    - "Obsoleting Packages"
+    - "obsolete-thing.x86_64        1.0-1.el10                      appstream"
+dnf_security:
+  rc: 0
+  stdout_lines: []
+needs_restarting:
+  rc: 0
+  stdout: "No core libraries or services have been updated since boot-up."

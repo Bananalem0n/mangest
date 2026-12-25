@@ -1,0 +1,18 @@
+name: Updates waiting
+summary: Say how many updates wait on each server, how many fix security problems, and whether a restart is needed. Changes nothing.
+guidance: |-
+  It lists the security updates waiting, counts the other updates, and says whether an update needs a restart.
+  The run fails when a security update waits or a restart is needed, so it can be marked as a standard. Choose all to fail on any update.
+  On Ubuntu it uses the package lists the server already has, which the system refreshes every day.
+  To act on it, run "Install security updates", then "Restart if an update needs it", from the starter pack.
+  Needs a server user that may use sudo.
+playbook: playbooks/updates-waiting.yml
+changes_servers: false
+timeout_seconds: 900
+fields:
+  - variable: fail_on
+    label: Fail on
+    kind: choice
+    choices: [security, all]
+    default: security
+    help: security fails only when a security update waits. all fails when any update waits. Both fail when a restart is needed.

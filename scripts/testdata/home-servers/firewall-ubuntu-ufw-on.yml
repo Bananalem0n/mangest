@@ -1,0 +1,46 @@
+# ufw on with CIS's loopback rules and default deny.
+# playbook: cis-check-firewall
+# rc: 0
+# expect: met: A firewall is on: ufw
+# expect: met: Only one firewall tool is in use
+# expect: met: Traffic that no rule allows is refused: ufw says deny (incoming)
+# expect: met: Loopback traffic is allowed and 127.0.0.0/8 from elsewhere is dropped
+# absent: NOT MET
+ubuntu: true
+firewall_units:
+  stdout: |-
+    Id=ufw.service
+    ActiveState=active
+
+    Id=firewalld.service
+    ActiveState=inactive
+
+    Id=nftables.service
+    ActiveState=inactive
+
+    Id=iptables.service
+    ActiveState=inactive
+ufw_status:
+  rc: 0
+  stdout: |-
+    Status: active
+    Logging: on (low)
+    Default: deny (incoming), allow (outgoing), disabled (routed)
+    New profiles: skip
+
+    To                         Action      From
+    --                         ------      ----
+    Anywhere on lo             ALLOW IN    Anywhere
+    Anywhere                   DENY IN     127.0.0.0/8
+ruleset:
+  rc: 0
+  stdout: |-
+    table ip filter {
+    	chain INPUT {
+    		type filter hook input priority filter; policy drop;
+    	}
+    	chain ufw-user-input {
+    		iifname "lo" counter packets 10 bytes 600 accept
+    		ip saddr 127.0.0.0/8 counter packets 0 bytes 0 drop
+    	}
+    }

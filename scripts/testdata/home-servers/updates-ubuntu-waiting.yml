@@ -1,0 +1,21 @@
+# web-1 as found: updates waiting, two of them security, a restart needed.
+# playbook: updates-waiting
+# rc: 2
+# expect: NOT MET: No security update waits: 2 do: openssl, libssl3t64 [security-updates]
+# expect: not checked: 1 other updates wait; they do not fail this task (choose all to count them)
+# expect: NOT MET: No restart is needed: one is, for linux-image-7.0.0-2-aws [restart]
+# expect: has updates waiting or needs a restart: security-updates, restart.
+ubuntu: true
+fail_on: security
+apt_simulated:
+  stdout_lines:
+    - "Reading package lists..."
+    - "Inst openssl [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])"
+    - "Inst libssl3t64 [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])"
+    - "Inst htop [3.3.0-4build1] (3.3.0-4build2 Ubuntu:24.04/noble-updates [arm64])"
+    - "Conf openssl (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])"
+reboot_flag:
+  stat: {exists: true}
+reboot_pkgs:
+  rc: 0
+  stdout_lines: [linux-image-7.0.0-2-aws, linux-image-7.0.0-2-aws]

@@ -1,0 +1,22 @@
+# A RHEL-family server that was updated twice without a restart: the kernel
+# it runs is among the old ones, and must never be listed for removal.
+# playbook: old-packages-report
+# rc: 2
+# expect: NOT MET: no old kernel is left: kernel-core-6.12.0-40.el10.x86_64 [old-kernels]
+# expect: 1 packages on localhost are no longer needed.
+# expect: 1 packages would be removed: kernel-core-6.12.0-40.el10.x86_64 [clean-up]
+# absent: 6.12.0-50.el10.x86_64 [
+ubuntu: false
+running_kernel: 6.12.0-50.el10.x86_64
+dnf_unneeded:
+  stdout_lines: []
+dnf_kernels:
+  stdout_lines:
+    - kernel-core-6.12.0-40.el10.x86_64
+    - kernel-core-6.12.0-50.el10.x86_64
+    - kernel-core-6.12.0-55.el10.x86_64
+    - kernel-core-6.12.0-60.el10.x86_64
+dnf_old_kernels:
+  stdout_lines:
+    - kernel-core-6.12.0-40.el10.x86_64
+    - kernel-core-6.12.0-50.el10.x86_64

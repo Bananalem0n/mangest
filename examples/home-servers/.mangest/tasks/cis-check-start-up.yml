@@ -1,0 +1,11 @@
+name: "CIS check: disks and start-up"
+summary: Check the disk and start-up rules of CIS Level 1 and list what is met, what is not, and what was not checked. Changes nothing.
+guidance: |-
+  It checks the first section of the CIS Level 1 benchmark for Ubuntu 24.04 and AlmaLinux 10: unused filesystem modules switched off, the mount options of /tmp and /dev/shm, signed packages, AppArmor or SELinux on, the rights on the bootloader files, address layout randomization, ptrace, core dumps, and sign-in banners that tell nothing about the system.
+  The run fails when something is not met, so it can be marked as a standard. It ends with one list: met, NOT MET (with an id in brackets), and not checked.
+  To accept a difference on one server on purpose, add its id under cis_accepted for that server in the inventory. It is then listed as met, with the words "accepted difference".
+  Mount options are reported only: no task changes them, since remounting /tmp can break programs that run.
+  Needs a server user that may use sudo, to read the bootloader files.
+playbook: playbooks/cis-check-start-up.yml
+changes_servers: false
+timeout_seconds: 900

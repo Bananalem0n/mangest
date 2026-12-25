@@ -1,0 +1,16 @@
+name: "CIS fix: sign-in warnings"
+summary: Write one warning to /etc/issue, /etc/issue.net and /etc/motd, in place of text that names the system and its version.
+guidance: |-
+  The warning is shown before signing in on the console and over SSH (when "CIS fix: SSH server settings" has set the banner), and after signing in.
+  The benchmark asks that it tells nothing about the system, so the task refuses text with a backslash (which prints system details on the console), control characters, or the system's name.
+  On Ubuntu, the lines shown after signing in that come from /etc/update-motd.d are left as they are.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-banners.yml
+changes_servers: true
+timeout_seconds: 300
+fields:
+  - variable: banner_text
+    label: Warning
+    kind: text
+    default: Authorized use only. Activity on this server may be monitored and reported.
+    help: One line of 1 to 500 characters, without a backslash or the system's name.

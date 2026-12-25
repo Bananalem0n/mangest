@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Nightly native backup while mangest keeps running. Runs as mangest.
+# The native archive contains durable application data only; it never copies
+# master.key or transient run files.
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+BIN=/opt/mangest/bin/mangest
+DATA=/var/lib/mangest/data
+BACKUPS=/var/backups/mangest
+KEEP=7
+
+if [ ! -x "$BIN" ] || [ ! -f "$DATA/mangest.db" ]; then
+  echo "nothing to back up yet"
+  exit 0
+fi
+
+# One lock on the folder, so two backups never overlap. An upgrade script of
+# your own should take it too.
+exec 9<"$BACKUPS"
+flock -w 900 9
+
+dest=$BACKUPS/nightly/v2-$(date -u +%Y%m%dT%H%M%SZ)
+umask 077
+mkdir -p "$BACKUPS/nightly"
+[ ! -e "$dest" ] || { echo "nightly snapshot already exists" >&2; exit 1; }
+part=$(mktemp -d "$BACKUPS/nightly/.partial.XXXXXXXX")
+trap 'rm -rf "$part"' EXIT
+
+
+echo "create native backup archive"
+"$BIN" backup --data "$DATA" --out "$part/backup.tar" >/dev/null
+test -s "$part/backup.tar"
+mv "$part" "$dest"
+echo "backup written to $dest"
+
+set -- "$BACKUPS"/nightly/v2-????????T??????Z
+while [ $# -gt "$KEEP" ]; do
+  echo "remove old backup $1"
+  rm -rf -- "$1"
+  shift
+done

@@ -1,0 +1,17 @@
+name: "CIS fix: AIDE installed with its first database"
+summary: Install AIDE, which notices changed system files, build its first database, and check the files every day.
+guidance: |-
+  It installs AIDE from the system's own packages and builds its database once: AIDE then compares the files with it. The first build reads every system file and can take an hour or more, so the run may last long.
+  /srv (the data the server serves), and container and snap storage, are left out, since they change all the time.
+  With a daily check, Ubuntu's dailyaidecheck timer is switched on; on RHEL-family systems a line in /etc/cron.d runs aide --check at 04:30.
+  A server that already has a database keeps it. After you update the system on purpose, AIDE reports the changed files until its database is built again.
+  Needs a server user that may use sudo.
+playbook: playbooks/cis-fix-aide.yml
+changes_servers: true
+timeout_seconds: 14400
+fields:
+  - variable: daily_check
+    label: Check every day
+    kind: yes_no
+    default: true
+    help: yes makes AIDE compare the files with its database every day. no only installs it and builds the database.

@@ -1,0 +1,23 @@
+# A dry run on an Ubuntu server: grub.cfg is 0444 (as update-grub leaves
+# it), cron.d is 0755, a drop-in is 0644; shadow and a host key are fine.
+# playbook: cis-fix-file-rights
+# rc: 0
+# mode: check
+# expect: /boot/grub/grub.cfg is 0444 root:root: a real run makes it 0600 or tighter, owned by root
+# expect: /etc/cron.d is 0755 root:root: a real run makes it 0700 or tighter, owned by root
+# expect: /etc/ssh/sshd_config.d/50-cloud-init.conf is 0644 root:root: a real run makes it 0600 or tighter, owned by root
+# expect: /etc/cron.allow is 0644 root:staff: a real run makes it 0640 or tighter, owned by root:root
+# absent: /etc/shadow is
+# absent: ssh_host_ed25519_key is
+_f: &f {exists: true, isdir: false, rusr: true, wusr: true, xusr: false, rgrp: false, wgrp: false, xgrp: false, roth: false, woth: false, xoth: false, isuid: false, isgid: false, pw_name: root, gr_name: root}
+file_stats:
+  results:
+    - {item: {path: /etc/shadow, most: "0640", groups: [root, shadow]}, stat: {<<: *f, mode: "0640", rgrp: true, gr_name: shadow}}
+    - {item: {path: /boot/grub/grub.cfg, most: "0600", groups: [root]}, stat: {<<: *f, mode: "0444", wusr: false, rgrp: true, roth: true}}
+    - {item: {path: /etc/cron.d, most: "0700", groups: [root]}, stat: {<<: *f, isdir: true, mode: "0755", xusr: true, rgrp: true, xgrp: true, roth: true, xoth: true}}
+    - {item: {path: /etc/cron.allow, most: "0640", groups: [root, crontab]}, stat: {<<: *f, mode: "0644", rgrp: true, roth: true, gr_name: staff}}
+    - {item: {path: /etc/at.allow, most: "0640", groups: [root, daemon]}, stat: {exists: false}}
+ssh_files:
+  files:
+    - {<<: *f, path: /etc/ssh/sshd_config.d/50-cloud-init.conf, mode: "0644", rgrp: true, roth: true}
+    - {<<: *f, path: /etc/ssh/ssh_host_ed25519_key, mode: "0600"}

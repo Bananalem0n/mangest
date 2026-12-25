@@ -1,0 +1,58 @@
+- name: Report how full the disks are
+  hosts: all
+  gather_facts: true
+  vars:
+    fail_at_percent: 85
+    # Memory, images, overlays and other machines' disks are not this server's disks.
+    not_disks: [tmpfs, devtmpfs, ramfs, squashfs, overlay, iso9660, udf, nfs, nfs4, cifs, smb3, fuse.sshfs]
+  tasks:
+    - name: Check that this server runs Debian, Ubuntu or a RHEL-family system
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] in ['Debian', 'RedHat']
+        fail_msg: >-
+          This task is for Debian, Ubuntu and RHEL-family servers.
+          {{ inventory_hostname }} runs {{ ansible_facts['distribution'] }}.
+        quiet: true
+
+    - name: Check the limit
+      ansible.builtin.assert:
+        that:
+          - fail_at_percent | int >= 1
+          - fail_at_percent | int <= 100
+        fail_msg: "The limit must be a percentage from 1 to 100, not {{ fail_at_percent }}."
+        quiet: true
+
+    - name: Pick the disks
+      ansible.builtin.set_fact:
+        disks: >-
+          {{ ansible_facts['mounts'] | rejectattr('fstype', 'in', not_disks)
+             | selectattr('size_total', 'gt', 0) | unique(attribute='device') | list }}
+
+    - name: Check that there is a disk to measure
+      ansible.builtin.assert:
+        that:
+          - disks | length > 0
+        fail_msg: "No disk was found on {{ inventory_hostname }} to measure."
+        quiet: true
+
+    - name: Report each disk
+      ansible.builtin.debug:
+        msg: >-
+          {{ item.mount }}: {{ used | float | round(1) }}% used,
+          {{ (item.size_available / 1000000000) | round(1) }} GB free of {{ (item.size_total / 1000000000) | round(1) }} GB
+      vars:
+        used: "{{ 100 * (item.size_total - item.size_available) / item.size_total }}"
+      loop: "{{ disks }}"
+      loop_control:
+        label: "{{ item.mount }}"
+
+    - name: Fail when a disk is at or over the limit
+      ansible.builtin.fail:
+        msg: "{{ item.mount }} is {{ used | float | round(1) }}% full, at or over the limit of {{ fail_at_percent }}%."
+      vars:
+        used: "{{ 100 * (item.size_total - item.size_available) / item.size_total }}"
+      when: used | float >= fail_at_percent | float
+      loop: "{{ disks }}"
+      loop_control:
+        label: "{{ item.mount }}"
