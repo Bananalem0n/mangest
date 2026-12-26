@@ -1,4 +1,5 @@
-# On every pull request to main: the fast check, then the build.
+# On every pull request to main: the fast check, then the build; and the
+# container image, built and tried.
 name: CI
 on:
   pull_request:
@@ -23,3 +24,12 @@ jobs:
         run: scripts/check-alpha.sh --fast
       - name: Build
         run: scripts/build.sh
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Builds the image with the runner's own docker, checks a container made
+      # from it and runs a playbook in it. Nothing is pushed anywhere.
+      - name: Container image
+        run: deploy/container/test.sh

@@ -1,0 +1,27 @@
+# What the image build does not need. It reads VERSION, go.mod, go.sum, cmd/,
+# internal/ and web/ (deploy/container/Dockerfile).
+.git
+.github
+/bin/
+/data/
+/mangest
+/web/node_modules/
+/web/dist/
+/internal/web/dist/
+/docs/
+/examples/
+/deploy/
+/scripts/
+/tools/
+*.md
+# So that a change to a Go test does not build the binary again.
+**/*_test.go
+**/testdata/
+.env
+.env.*
+**/*.key
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/.DS_Store

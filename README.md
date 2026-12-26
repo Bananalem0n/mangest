@@ -52,7 +52,8 @@ can do whatever the user that runs mangest can.
 
 mangest runs on Linux and macOS. It does not build on Windows. Building from
 source is the only way to get it: there are no prebuilt binaries, packages or
-container images.
+container images. To build a container image yourself, see
+[Run it in a container](#run-it-in-a-container).
 
 To build it, you need `git`, Go 1.27 and [Bun](https://bun.sh/) 1.4 or later.
 
@@ -281,6 +282,104 @@ sudo journalctl -u mangest | grep setup_token | tail -n 1
   `/var/backups/mangest/nightly`. They are on the same machine and do not hold
   `master.key`. Copy both somewhere else.
 
+### Run it in a container
+
+No image is published yet. Build one from a clone, with Docker or Podman:
+
+```sh
+docker build -f deploy/container/Dockerfile -t mangest .
+```
+
+The image is about 105 MB (measured on arm64). It is Alpine Linux 3.25 with
+mangest, git, the OpenSSH client and `ansible-core`, which has the
+`ansible.builtin` modules only. One collection is added, `ansible.posix`,
+because mangest itself needs it to read Ansible's results.
+
+**Its Ansible is newer than the one mangest is tested with.** The image has
+ansible-core 2.22.1. CI and the service installer use Ubuntu 24.04's, which is
+2.16.3. Two differences matter most:
+
+- Servers need Python 3.9 or later. 2.16 also managed servers with Python 2.7
+  or 3.6, such as RHEL 8 with its own Python.
+- A `when:` condition must give true or false. 2.16 also took a text value as
+  true; 2.22 fails the task. Try your playbooks with **Dry run** first.
+
+Start it, with the port on this machine only and the data in a volume:
+
+```sh
+docker run -d --name mangest --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v mangest-data:/var/lib/mangest mangest
+```
+
+- **Sign-in is always on.** Inside a container mangest must listen on every
+  address, which needs `--allow-remote`. A new install prints a one-time
+  token. Show it, then open <http://127.0.0.1:8080/> and claim the owner
+  account with it:
+
+  ```sh
+  docker logs mangest 2>&1 | grep setup_token | tail -n 1
+  ```
+
+  To set the password without the page, before the first start:
+
+  ```sh
+  docker run --rm -i -v mangest-data:/var/lib/mangest mangest \
+    set-password --data /var/lib/mangest/data
+  ```
+
+- **Keep the port on loopback.** mangest speaks plain HTTP, so
+  `-p 127.0.0.1:8080:8080` publishes it to this machine only. For other
+  people, put a TLS reverse proxy in front, as in
+  [Put it behind a reverse proxy](#put-it-behind-a-reverse-proxy). Arguments
+  after the image name replace the image's own, so give all of them:
+
+  ```sh
+  docker run -d --name mangest --restart unless-stopped \
+    -p 127.0.0.1:8080:8080 -v mangest-data:/var/lib/mangest mangest \
+    --listen 0.0.0.0:8080 --data /var/lib/mangest/data --allow-remote \
+    --public-url https://mangest.example.com --secure-cookies
+  ```
+
+- **Collections go in the volume.** Install the ones your playbooks use in the
+  running container. They stay there when you replace the container:
+
+  ```sh
+  docker exec mangest ansible-galaxy collection install community.general
+  ```
+
+  Or build the image with all the community collections, with
+  `--build-arg ANSIBLE_PACKAGE=ansible`. It is then about 332 MB.
+- **Runs are not isolated.** The runner unit needs systemd, which the
+  container does not have, so `auto` means no isolation and `required` refuses
+  every run. A playbook runs as mangest's own user inside the container and
+  can read the data folder, `master.key` included. The container keeps a
+  playbook away from the rest of the host. It does not keep it away from
+  mangest's own data, or from anything its credentials open.
+- **The volume holds everything.** `/var/lib/mangest` is the home of the user
+  `mangest` (uid 10001): the data folder with `master.key`, and Ansible's own
+  files. To mount a folder of the host instead, give it to uid 10001 first.
+  [Back it up](#backup-and-restore) as you would any other install.
+
+- **To update** Alpine, Ansible and git, build again with `--pull --no-cache`
+  and replace the container. The volume keeps your data.
+
+Or start it with Docker Compose. `deploy/container/compose.yaml` does the same,
+and locks the container down further: its root file system is read-only, it has
+no Linux capabilities, and no process in it can gain privileges.
+
+```sh
+docker compose -f deploy/container/compose.yaml up -d --build
+docker compose -f deploy/container/compose.yaml logs | grep setup_token | tail -n 1
+```
+
+The comments in the file say how to change the port and add flags. Compose
+names the volume `mangest_data`, so it does not pick up the data of a container
+started with `docker run` as above.
+
+`deploy/container/test.sh` builds the image, checks a container made from it,
+and runs a playbook in it, both with plain `docker run` and with the Compose
+file. CI runs it on every pull request.
+
 ### Confirm SSH host keys
 
 mangest checks SSH host keys strictly. A run cannot start on an SSH server
@@ -413,6 +512,7 @@ key file must already exist, with mode `0600`.
 - A playbook from a connected repository runs with mangest's own rights
   unless the runner unit is installed and isolation is on. Repository authors
   are trusted.
+- In a container, runs are never isolated: the runner unit needs systemd.
 - Run output and artifacts have no size limit, and are kept for ever unless
   `--keep-logs-days` and `--keep-artifacts-days` are set.
 - Webhooks may be sent to private network addresses. Loopback and link-local

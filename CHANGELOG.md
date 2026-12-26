@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A container image can be built from `deploy/container/Dockerfile`, about
+  105 MB, and started with `deploy/container/compose.yaml`. It has ansible-core
+  2.22.1 from Alpine Linux 3.25, not the 2.16.3 that CI tests with. No image is
+  published yet. See "Run it in a container" in [`README.md`](README.md).
+
 ## 0.6.0-alpha - first public release
 
 - Connect git repositories, read only, and run their Ansible playbooks from a
