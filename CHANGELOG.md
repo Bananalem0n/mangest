@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A container image can be built from `deploy/container/Dockerfile`. No image
+  is published yet. See "Run it in a container" in [`README.md`](README.md).
+
 ## 0.6.0-alpha - first public release
 
 - Connect git repositories, read only, and run their Ansible playbooks from a

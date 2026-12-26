@@ -52,7 +52,8 @@ can do whatever the user that runs mangest can.
 
 mangest runs on Linux and macOS. It does not build on Windows. Building from
 source is the only way to get it: there are no prebuilt binaries, packages or
-container images.
+container images. To build a container image yourself, see
+[Run it in a container](#run-it-in-a-container).
 
 To build it, you need `git`, Go 1.27 and [Bun](https://bun.sh/) 1.4 or later.
 
@@ -281,6 +282,69 @@ sudo journalctl -u mangest | grep setup_token | tail -n 1
   `/var/backups/mangest/nightly`. They are on the same machine and do not hold
   `master.key`. Copy both somewhere else.
 
+### Run it in a container
+
+No image is published yet. Build one from a clone, with Docker or Podman:
+
+```sh
+docker build -f deploy/container/Dockerfile -t mangest .
+```
+
+The image holds mangest, git, the OpenSSH client and Ansible from Ubuntu
+24.04's packages. It is about 820 MB, most of it Ansible's community
+collections. If your playbooks use only `ansible.builtin` modules, add
+`--build-arg ANSIBLE_PACKAGE=ansible-core` for an image of about 300 MB.
+
+Start it, with the port on this machine only and the data in a volume:
+
+```sh
+docker run -d --name mangest --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v mangest-data:/var/lib/mangest mangest
+```
+
+- **Sign-in is always on.** Inside a container mangest must listen on every
+  address, which needs `--allow-remote`. A new install prints a one-time
+  token. Show it, then open <http://127.0.0.1:8080/> and claim the owner
+  account with it:
+
+  ```sh
+  docker logs mangest 2>&1 | grep setup_token | tail -n 1
+  ```
+
+  To set the password without the page, before the first start:
+
+  ```sh
+  docker run --rm -i -v mangest-data:/var/lib/mangest mangest \
+    set-password --data /var/lib/mangest/data
+  ```
+
+- **Keep the port on loopback.** mangest speaks plain HTTP, so
+  `-p 127.0.0.1:8080:8080` publishes it to this machine only. For other
+  people, put a TLS reverse proxy in front, as in
+  [Put it behind a reverse proxy](#put-it-behind-a-reverse-proxy). Arguments
+  after the image name replace the image's own, so give all of them:
+
+  ```sh
+  docker run -d --name mangest --restart unless-stopped \
+    -p 127.0.0.1:8080:8080 -v mangest-data:/var/lib/mangest mangest \
+    --listen 0.0.0.0:8080 --data /var/lib/mangest/data --allow-remote \
+    --public-url https://mangest.example.com --secure-cookies
+  ```
+
+- **Runs are not isolated.** The runner unit needs systemd, which the
+  container does not have, so `auto` means no isolation and `required` refuses
+  every run. A playbook runs as mangest's own user inside the container and
+  can read the data folder, `master.key` included. The container keeps a
+  playbook away from the rest of the host. It does not keep it away from
+  mangest's own data, or from anything its credentials open.
+- **The volume holds everything.** `/var/lib/mangest` is the home of the user
+  `mangest` (uid 10001): the data folder with `master.key`, and Ansible's own
+  files. To mount a folder of the host instead, give it to uid 10001 first.
+  [Back it up](#backup-and-restore) as you would any other install.
+
+`deploy/container/test.sh` builds the image and checks a container made from
+it.
+
 ### Confirm SSH host keys
 
 mangest checks SSH host keys strictly. A run cannot start on an SSH server
@@ -413,6 +477,7 @@ key file must already exist, with mode `0600`.
 - A playbook from a connected repository runs with mangest's own rights
   unless the runner unit is installed and isolation is on. Repository authors
   are trusted.
+- In a container, runs are never isolated: the runner unit needs systemd.
 - Run output and artifacts have no size limit, and are kept for ever unless
   `--keep-logs-days` and `--keep-artifacts-days` are set.
 - Webhooks may be sent to private network addresses. Loopback and link-local

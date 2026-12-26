@@ -1,0 +1,25 @@
+# What the image build does not need. The build runs scripts/build.sh, which
+# reads VERSION, go.mod, go.sum, cmd/, internal/ and web/.
+.git
+.github
+/bin/
+/data/
+/mangest
+/web/node_modules/
+/web/dist/
+/internal/web/dist/
+/docs/
+/examples/
+/deploy/
+/tools/
+*.md
+.env
+.env.*
+*.key
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+# A database from the first version, which the upgrade tests open.
+!/cmd/mangest/testdata/slice1/mangest.db
+.DS_Store
