@@ -1,0 +1,53 @@
+# mangest with Docker Compose. From the repository root:
+#
+#   docker compose -f deploy/container/compose.yaml up -d --build
+#
+# README.md, "Run it in a container", says how to claim the owner account and
+# what a container does not protect. These settings can be given in the
+# environment:
+#
+#   MANGEST_PORT   the port on this machine (8080)
+#   MANGEST_IMAGE  the image to build, or with --no-build the one to use (mangest)
+name: mangest
+services:
+  mangest:
+    image: ${MANGEST_IMAGE:-mangest}
+    build:
+      context: ../..
+      dockerfile: deploy/container/Dockerfile
+    restart: unless-stopped
+    # mangest speaks plain HTTP, so only this machine can reach it. For other
+    # people, put a TLS reverse proxy in front.
+    ports:
+      - "127.0.0.1:${MANGEST_PORT-8080}:8080"
+    # To pass more flags, uncomment this and add them. It replaces the image's
+    # own arguments, so keep the first three lines.
+    # command:
+    #   - --listen=0.0.0.0:8080
+    #   - --data=/var/lib/mangest/data
+    #   - --allow-remote
+    #   - --public-url=https://mangest.example.com
+    #   - --secure-cookies
+    volumes:
+      - data:/var/lib/mangest
+    # Nothing outside the volume and /tmp can be written. mangest and Ansible
+    # both make temporary files in /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # mangest gives running playbooks up to 30 seconds to stop. The default of
+    # 10 could kill it before it has recorded how they ended.
+    stop_grace_period: 40s
+    # The image has the same check, but Podman does not keep it.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "9", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+volumes:
+  data:

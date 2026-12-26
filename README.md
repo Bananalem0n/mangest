@@ -290,10 +290,19 @@ No image is published yet. Build one from a clone, with Docker or Podman:
 docker build -f deploy/container/Dockerfile -t mangest .
 ```
 
-The image holds mangest, git, the OpenSSH client and Ansible from Ubuntu
-24.04's packages. It is about 820 MB, most of it Ansible's community
-collections. If your playbooks use only `ansible.builtin` modules, add
-`--build-arg ANSIBLE_PACKAGE=ansible-core` for an image of about 300 MB.
+The image is about 105 MB (measured on arm64). It is Alpine Linux 3.25 with
+mangest, git, the OpenSSH client and `ansible-core`, which has the
+`ansible.builtin` modules only. One collection is added, `ansible.posix`,
+because mangest itself needs it to read Ansible's results.
+
+**Its Ansible is newer than the one mangest is tested with.** The image has
+ansible-core 2.22.1. CI and the service installer use Ubuntu 24.04's, which is
+2.16.3. Two differences matter most:
+
+- Servers need Python 3.9 or later. 2.16 also managed servers with Python 2.7
+  or 3.6, such as RHEL 8 with its own Python.
+- A `when:` condition must give true or false. 2.16 also took a text value as
+  true; 2.22 fails the task. Try your playbooks with **Dry run** first.
 
 Start it, with the port on this machine only and the data in a volume:
 
@@ -331,6 +340,15 @@ docker run -d --name mangest --restart unless-stopped \
     --public-url https://mangest.example.com --secure-cookies
   ```
 
+- **Collections go in the volume.** Install the ones your playbooks use in the
+  running container. They stay there when you replace the container:
+
+  ```sh
+  docker exec mangest ansible-galaxy collection install community.general
+  ```
+
+  Or build the image with all the community collections, with
+  `--build-arg ANSIBLE_PACKAGE=ansible`. It is then about 332 MB.
 - **Runs are not isolated.** The runner unit needs systemd, which the
   container does not have, so `auto` means no isolation and `required` refuses
   every run. A playbook runs as mangest's own user inside the container and
@@ -342,8 +360,25 @@ docker run -d --name mangest --restart unless-stopped \
   files. To mount a folder of the host instead, give it to uid 10001 first.
   [Back it up](#backup-and-restore) as you would any other install.
 
-`deploy/container/test.sh` builds the image and checks a container made from
-it.
+- **To update** Alpine, Ansible and git, build again with `--pull --no-cache`
+  and replace the container. The volume keeps your data.
+
+Or start it with Docker Compose. `deploy/container/compose.yaml` does the same,
+and locks the container down further: its root file system is read-only, it has
+no Linux capabilities, and no process in it can gain privileges.
+
+```sh
+docker compose -f deploy/container/compose.yaml up -d --build
+docker compose -f deploy/container/compose.yaml logs | grep setup_token | tail -n 1
+```
+
+The comments in the file say how to change the port and add flags. Compose
+names the volume `mangest_data`, so it does not pick up the data of a container
+started with `docker run` as above.
+
+`deploy/container/test.sh` builds the image, checks a container made from it,
+and runs a playbook in it, both with plain `docker run` and with the Compose
+file.
 
 ### Confirm SSH host keys
 

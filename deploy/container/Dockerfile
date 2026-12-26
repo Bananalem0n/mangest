@@ -6,57 +6,93 @@
 #   docker build -f deploy/container/Dockerfile -t mangest .
 #
 # README.md, "Run it in a container", says how to start it and what a
-# container does not protect.
+# container does not protect. compose.yaml beside this file starts it with
+# more of the container locked down.
+#
+# The first two stages do what scripts/build.sh does, split so that a change
+# to Go code does not build the page again, and a change to the page does not
+# download Go modules again. The two must stay in step: the bun version, the
+# bun commands, where the page is copied, the build tag and the version stamp.
+# deploy/container/test.sh fails when the image has no page or another version.
 
-# The same bun that CI builds the page with.
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS bun
+# The page is the same on every platform, and Go cross-compiles, so both
+# stages run on the building machine's own platform, without an emulator.
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS page
+WORKDIR /src/web
+# The lock file on its own first, so that only a change to it installs the
+# packages again.
+COPY web/package.json web/bun.lock ./
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    bun install --frozen-lockfile
+COPY web/ ./
+RUN bun run build
 
-# The build runs on the machine's own platform and cross-compiles: Go builds
-# for another system without an emulator, and the page is the same everywhere.
-FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
-COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 WORKDIR /src
-COPY . .
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download
+COPY VERSION ./
+COPY cmd/ cmd/
+COPY internal/ internal/
+COPY --from=page /src/web/dist/ internal/web/dist/
 ARG TARGETOS
 ARG TARGETARCH
 # CGO is off so that the binary is static and does not depend on the C
-# library of the image below. scripts/build.sh stays the one place that knows
-# how mangest is built.
+# library of the image below.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/root/.bun/install/cache \
-    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH scripts/build.sh
+    version=$(tr -d '[:space:]' <VERSION) \
+    && [ -n "$version" ] \
+    && CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+        go build -tags ui -ldflags "-X main.version=$version" -o /out/mangest ./cmd/mangest
 
-# Ubuntu 24.04 and its Ansible package: the same source as
-# deploy/host/install.sh and CI.
-FROM ubuntu:24.04
-# "ansible" brings the community collections, about 530 MB of an image of
-# about 820 MB. "ansible-core" has only the ansible.builtin modules, which is
-# all the packs in examples/ use, and gives an image of about 300 MB.
-ARG ANSIBLE_PACKAGE=ansible
+# Ansible is Alpine's own package. It is in Alpine's community repository,
+# which gets fixes only until the next Alpine release, about every six months:
+# raise the version in both stages below when a new one comes out.
+#
+# The one collection mangest itself needs. It reads Ansible's results as JSON,
+# and the callback that prints them left ansible-core for ansible.posix.
+# Alpine has it only inside the package of every collection, so it is taken
+# from there. It is Python text, the same on every platform.
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS posix
+RUN apk add --no-cache ansible \
+    && mkdir -p /out/ansible_collections/ansible \
+    && cp -R /usr/lib/python3*/site-packages/ansible_collections/ansible/posix /out/ansible_collections/ansible/ \
+    && apk del --no-cache ansible
+
+FROM alpine:3.25
+# "ansible-core" has only the ansible.builtin modules, which is all the packs
+# in examples/ use. "ansible" adds the community collections.
+ARG ANSIBLE_PACKAGE=ansible-core
 # tini is process 1: ssh leaves connection processes behind after a run, and
 # something must collect them when they end.
-RUN apt-get update -q \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-        "$ANSIBLE_PACKAGE" git openssh-client ca-certificates tini \
-    && rm -rf /var/lib/apt/lists/* \
+#
+# !pyc leaves out Python's compiled files. That makes the image smaller, and
+# each start of Ansible slower, because it compiles its code again. Remove
+# !pyc to turn that round.
+RUN apk add --no-cache \
+        "$ANSIBLE_PACKAGE" git openssh-client-default ca-certificates tini '!pyc' \
     # A fixed number, so that a folder mounted from the host can be given to
     # it, and so that Kubernetes can check that the user is not root.
-    && groupadd --gid 10001 mangest \
-    && useradd --uid 10001 --gid 10001 --home-dir /var/lib/mangest --shell /usr/sbin/nologin mangest \
+    && addgroup -g 10001 mangest \
+    && adduser -D -H -u 10001 -G mangest -h /var/lib/mangest -s /sbin/nologin mangest \
     && install -d -o mangest -g mangest -m 0750 /var/lib/mangest \
     && install -d -o mangest -g mangest -m 0700 /var/lib/mangest/data
-COPY --from=build /src/bin/mangest /opt/mangest/bin/mangest
+COPY --from=posix /out/ /usr/share/ansible/collections/
+COPY --from=build /out/mangest /opt/mangest/bin/mangest
 USER 10001:10001
 ENV HOME=/var/lib/mangest
-# The whole home, not only the data folder: Ansible keeps ~/.ansible/tmp and
-# its ssh control sockets there.
+# The whole home, not only the data folder: Ansible keeps ~/.ansible/tmp, its
+# ssh control sockets and any collections you install there.
 VOLUME ["/var/lib/mangest"]
 EXPOSE 8080
-# /api/health needs no sign-in. python3 is here because Ansible needs it.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=4)"]
-ENTRYPOINT ["/usr/bin/tini", "--", "/opt/mangest/bin/mangest"]
+# /api/health needs no sign-in. It starts Ansible to read its version, which
+# takes seconds on a slow machine, so the time limit is generous. wget is part
+# of the base image. compose.yaml has the same command.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
+    CMD ["wget", "-q", "-T", "9", "-O", "/dev/null", "http://127.0.0.1:8080/api/health"]
+ENTRYPOINT ["/sbin/tini", "--", "/opt/mangest/bin/mangest"]
 # Inside a container the port is reached from outside the container's own
 # loopback, so mangest must listen on every address. --allow-remote is what
 # permits that, and it forces sign-in on every request.
