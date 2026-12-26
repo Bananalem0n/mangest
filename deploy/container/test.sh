@@ -6,7 +6,7 @@
 # makes (image tag, containers, volumes, network) is removed at the end.
 #
 # Needs docker or podman, and network access for the build. It is not part of
-# scripts/check-alpha.sh for that reason.
+# scripts/check-alpha.sh for that reason; CI runs it as its own job.
 #
 # deploy/container/test.sh
 #

@@ -378,7 +378,7 @@ started with `docker run` as above.
 
 `deploy/container/test.sh` builds the image, checks a container made from it,
 and runs a playbook in it, both with plain `docker run` and with the Compose
-file.
+file. CI runs it on every pull request.
 
 ### Confirm SSH host keys
 
